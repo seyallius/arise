@@ -45,8 +45,9 @@ if [ "$was_active" -eq 1 ]; then
 fi
 
 cat <<'EOF'
-Installed/updated the binary and service. An already-active service was restarted; an inactive
-service remains inactive. Existing config, token, and sudoers were left untouched.
+Installed/updated the binary and service. An already-active service was restarted; a previously
+non-active service remains stopped and is not started. Existing config, token, and sudoers were
+left untouched.
 Before starting for the first time:
   1. Create a Telegram bot with @BotFather.
   2. Create /etc/arise/telegram_bot_token as root:root mode 0600 and enter the token with sudoedit.
