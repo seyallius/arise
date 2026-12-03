@@ -1,0 +1,98 @@
+//! Test fakes for the Telegram queue and host actions. Nothing here touches the network or the host.
+
+use crate::{
+    config::ServiceUnit,
+    ops::{HostOps, OpError},
+    telegram::{ApiError, Transport, Update},
+};
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
+
+#[derive(Default)]
+pub struct FakeTelegram {
+    queue: Mutex<VecDeque<Result<Vec<Update>, ApiError>>>,
+    calls: Mutex<Vec<(Option<i64>, u64)>>,
+    sent: Mutex<Vec<String>>,
+    pub fail_sends: Mutex<bool>,
+}
+
+impl FakeTelegram {
+    pub fn push(&self, response: Result<Vec<Update>, ApiError>) {
+        self.queue.lock().unwrap().push_back(response);
+    }
+
+    pub fn calls(&self) -> Vec<(Option<i64>, u64)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn sent(&self) -> Vec<String> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    pub fn set_fail_sends(&self, fail: bool) {
+        *self.fail_sends.lock().unwrap() = fail;
+    }
+}
+
+impl Transport for FakeTelegram {
+    async fn get_me(&self) -> Result<String, ApiError> {
+        Ok("arise_bot".into())
+    }
+
+    async fn get_updates(
+        &self,
+        offset: Option<i64>,
+        timeout_secs: u64,
+    ) -> Result<Vec<Update>, ApiError> {
+        self.calls.lock().unwrap().push((offset, timeout_secs));
+        self.queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(Vec::new()))
+    }
+
+    async fn send_message(&self, _chat_id: i64, text: &str) -> Result<(), ApiError> {
+        if *self.fail_sends.lock().unwrap() {
+            return Err(ApiError::Transient("transport"));
+        }
+        self.sent.lock().unwrap().push(text.to_owned());
+        Ok(())
+    }
+}
+
+pub struct FakeOps {
+    pub uptime: Result<Duration, OpError>,
+    pub mutation_result: Result<(), OpError>,
+    pub mutations: Mutex<Vec<Vec<String>>>,
+}
+
+impl Default for FakeOps {
+    fn default() -> Self {
+        Self {
+            uptime: Ok(Duration::from_secs(3_600)),
+            mutation_result: Ok(()),
+            mutations: Mutex::default(),
+        }
+    }
+}
+
+impl FakeOps {
+    pub fn mutations(&self) -> Vec<Vec<String>> {
+        self.mutations.lock().unwrap().clone()
+    }
+}
+
+impl HostOps for FakeOps {
+    async fn os_uptime(&self) -> Result<Duration, OpError> {
+        self.uptime
+    }
+
+    async fn service_state(&self, _unit: &ServiceUnit) -> Result<String, OpError> {
+        Ok("active (running)".into())
+    }
+
+    async fn run_mutation(&self, argv: &[String]) -> Result<(), OpError> {
+        self.mutations.lock().unwrap().push(argv.to_vec());
+        self.mutation_result
+    }
+}
