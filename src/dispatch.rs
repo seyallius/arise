@@ -164,7 +164,9 @@ impl<O: HostOps> Dispatcher<O> {
         {
             return Err("not an original message");
         }
-        let age = now_unix - m.date;
+        let Some(age) = now_unix.checked_sub(m.date) else {
+            return Err("stale");
+        };
         if !(-MAX_FUTURE_SECS..=MAX_AGE_SECS).contains(&age) {
             return Err("stale");
         }
@@ -620,6 +622,8 @@ mod tests {
             json!({ "sender_chat": { "id": CHAT } }),
             json!({ "date": NOW - MAX_AGE_SECS - 1 }),
             json!({ "date": NOW + MAX_FUTURE_SECS + 1 }),
+            json!({ "date": i64::MIN }),
+            json!({ "date": i64::MAX }),
             json!({ "text": null }),
         ] {
             d.handle(&t, &update(1, message("/restart", patch.clone())), NOW)
