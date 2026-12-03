@@ -71,7 +71,7 @@ impl HostOps for LinuxOps {
                 .take(MAX_QUERY_OUTPUT)
                 .read_to_string(&mut out)
                 .await?;
-            Ok::<_, std::io::Error>(child.wait().await?)
+            child.wait().await
         };
         let status = timeout(QUERY_TIMEOUT, read)
             .await

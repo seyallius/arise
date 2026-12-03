@@ -125,7 +125,7 @@ impl<O: HostOps> Dispatcher<O> {
                     "unknown",
                     update_id,
                     "usage",
-                    "Unknown command. Send /help.",
+                    "Hmm, I didn’t recognize that command. Send /help and I’ll show you around.\n(＾▽＾)",
                 )
                 .await
             }
@@ -135,7 +135,7 @@ impl<O: HostOps> Dispatcher<O> {
                     "usage",
                     update_id,
                     "usage",
-                    &format!("Usage: {usage}"),
+                    &format!("Please try: {usage}\n(・ω・)"),
                 )
                 .await
             }
@@ -165,7 +165,7 @@ impl<O: HostOps> Dispatcher<O> {
             return Err("not an original message");
         }
         let age = now_unix - m.date;
-        if age > MAX_AGE_SECS || age < -MAX_FUTURE_SECS {
+        if !(-MAX_FUTURE_SECS..=MAX_AGE_SECS).contains(&age) {
             return Err("stale");
         }
         m.text.as_deref().ok_or("not text")
@@ -180,8 +180,10 @@ impl<O: HostOps> Dispatcher<O> {
             }
             Command::Uptime => {
                 let text = match self.ops.os_uptime().await {
-                    Ok(up) => format!("OS uptime: {}", fmt_duration(up)),
-                    Err(_) => "OS uptime is unavailable (cannot read /proc/uptime).".into(),
+                    Ok(up) => format!("OS uptime: {}\n(・ω・)", fmt_duration(up)),
+                    Err(_) => {
+                        "OS uptime is unavailable (cannot read /proc/uptime).\n(・_・;）".into()
+                    }
                 };
                 self.send(t, "uptime", update_id, "ok", &text).await;
             }
@@ -191,8 +193,8 @@ impl<O: HostOps> Dispatcher<O> {
             Command::Cancel => {
                 self.expire_pending();
                 let (outcome, text) = match self.pending.take() {
-                    Some(_) => ("cancelled", "Reboot request cancelled."),
-                    None => ("no_pending", "No active reboot request."),
+                    Some(_) => ("cancelled", "Reboot request cancelled.\n(＾▽＾)"),
+                    None => ("no_pending", "There’s no active reboot request.\n(・ω・)"),
                 };
                 self.send(t, "cancel", update_id, outcome, text).await;
             }
@@ -202,39 +204,42 @@ impl<O: HostOps> Dispatcher<O> {
     fn help(&self) -> String {
         let service = match &self.config.service_unit {
             Some(unit) => format!("restart {}", unit.as_str()),
-            None => "disabled".into(),
+            None => "disabled (not configured)".into(),
         };
         let reboot = if self.config.reboot_enabled {
             "request a reboot (needs /confirm)"
         } else {
-            "disabled"
+            "disabled (not enabled)"
         };
         format!(
-            "arise on {}\n/status - host and daemon status\n/uptime - OS uptime\n/restart_service - {service}\n\
-             /restart - {reboot}\n/confirm CODE - confirm a pending reboot\n/cancel - cancel a pending reboot\n/help - this list",
+            "Hi! arise is watching over {}.\n(＾▽＾)\n\n\
+             /status - host and daemon status\n/uptime - OS uptime\n\
+             /restart_service - {service}\n/restart - {reboot}\n\
+             /confirm CODE - confirm a pending reboot\n/cancel - cancel a pending reboot\n/help - show this list\n\n\
+             Ready when you are.\n(・ω・)",
             self.config.host_label
         )
     }
 
     async fn status(&self, now_unix: i64) -> String {
         let mut lines = vec![
-            format!("Host: {}", self.config.host_label),
+            format!("Host: {}\n(＾▽＾)", self.config.host_label),
             format!(
-                "arised {VERSION}, up {}",
+                "Daemon: arised {VERSION}, uptime {}\n(・ω・)",
                 fmt_duration(self.started.elapsed())
             ),
         ];
         match self.ops.os_uptime().await {
             Ok(up) => {
-                lines.push(format!("OS uptime: {}", fmt_duration(up)));
+                lines.push(format!("OS uptime: {}\n(・ω・)", fmt_duration(up)));
                 lines.push(format!(
-                    "Boot time: {}",
+                    "Boot time: {}\n(・ω・)",
                     fmt_utc(now_unix - up.as_secs() as i64)
                 ));
             }
             Err(_) => lines.extend([
-                "OS uptime: unavailable".into(),
-                "Boot time: unavailable".into(),
+                "OS uptime: unavailable\n(・_・;)".into(),
+                "Boot time: unavailable\n(・_・;)".into(),
             ]),
         }
         if let Some(unit) = &self.config.service_unit {
@@ -243,7 +248,12 @@ impl<O: HostOps> Dispatcher<O> {
                 .service_state(unit)
                 .await
                 .unwrap_or_else(|_| "unavailable".into());
-            lines.push(format!("{}: {state}", unit.as_str()));
+            let mood = if state == "unavailable" {
+                "(・_・;)"
+            } else {
+                "(＾▽＾)"
+            };
+            lines.push(format!("Service {}: {state}\n{mood}", unit.as_str()));
         }
         lines.join("\n")
     }
@@ -256,18 +266,18 @@ impl<O: HostOps> Dispatcher<O> {
                     "restart_service",
                     update_id,
                     "disabled",
-                    "Service restart is disabled on this host.",
+                    "Service restart is disabled on this host.\n(・_・;)",
                 )
                 .await;
         };
         let name = unit.as_str();
         let (outcome, text) = match self.ops.run_mutation(&ops::restart_argv(&unit)).await {
-            Ok(()) => ("restarted", format!("Restarted {name}.")),
+            Ok(()) => ("restarted", format!("Restarted {name}.\n(＾▽＾)")),
             Err(OpError::TimedOut) => (
                 "timeout",
-                format!("Restart of {name} timed out; it may still have been applied."),
+                format!("Restart of {name} timed out; it may still have been applied.\n(・_・;)"),
             ),
-            Err(_) => ("failed", format!("Restart of {name} failed.")),
+            Err(_) => ("failed", format!("Restart of {name} failed.\n(；ω；)")),
         };
         self.send(t, "restart_service", update_id, outcome, &text)
             .await;
@@ -281,7 +291,7 @@ impl<O: HostOps> Dispatcher<O> {
                     "restart",
                     update_id,
                     "disabled",
-                    "Reboot is disabled on this host.",
+                    "Reboot is disabled on this host.\n(・_・;)",
                 )
                 .await;
         }
@@ -289,7 +299,8 @@ impl<O: HostOps> Dispatcher<O> {
         let code = new_code();
         let ttl = self.config.confirmation_ttl;
         let prompt = format!(
-            "Reboot requested for {}. Expires in {} seconds.\nSend: /confirm {code}",
+            "Reboot requested for {}. Expires in {} seconds.\nTo confirm, send: /confirm {code}\n\
+             Take a moment to check before confirming.\n(｀・ω・´)",
             self.config.host_label,
             ttl.as_secs()
         );
@@ -318,7 +329,7 @@ impl<O: HostOps> Dispatcher<O> {
                         "confirm",
                         update_id,
                         "no_pending",
-                        "No active reboot request.",
+                        "There’s no active reboot request.\n(・ω・)",
                     )
                     .await
             }
@@ -341,12 +352,15 @@ impl<O: HostOps> Dispatcher<O> {
                     "confirm",
                     update_id,
                     "mismatch",
-                    "Code does not match. The request is still pending.",
+                    "That code doesn’t match; the request is still pending.\n(・_・;)",
                 )
                 .await;
         }
         self.pending = None; // Consume before any side effect.
-        let notice = format!("Requesting reboot of {}.", self.config.host_label);
+        let notice = format!(
+            "Confirmed. Requesting reboot of {}.\n(｀・ω・´)",
+            self.config.host_label
+        );
         self.send(t, "confirm", update_id, "accepted", &notice)
             .await;
         match self.ops.run_mutation(&ops::reboot_argv()).await {
@@ -360,12 +374,18 @@ impl<O: HostOps> Dispatcher<O> {
             ),
             Err(OpError::TimedOut) => {
                 let text =
-                    "Reboot command timed out; it may have been accepted. Check /status later.";
+                    "Reboot command timed out; it may have been accepted. Check /status later.\n(・_・;)";
                 self.send(t, "reboot", update_id, "timeout", text).await;
             }
             Err(_) => {
-                self.send(t, "reboot", update_id, "failed", "Reboot request failed.")
-                    .await
+                self.send(
+                    t,
+                    "reboot",
+                    update_id,
+                    "failed",
+                    "Reboot request failed.\n(；ω；)",
+                )
+                .await
             }
         }
     }
@@ -551,7 +571,11 @@ mod tests {
     }
 
     fn code_from(prompt: &str) -> String {
-        prompt.rsplit(' ').next().unwrap().to_owned()
+        prompt
+            .lines()
+            .find_map(|line| line.strip_prefix("To confirm, send: /confirm "))
+            .unwrap()
+            .to_owned()
     }
 
     #[test]
@@ -630,26 +654,51 @@ mod tests {
         assert!(
             help.contains("/restart_service - restart xrdp.service")
                 && help.contains("/restart - disabled")
+                && help.contains("Hi! arise is watching over lab-01.\n(＾▽＾)")
         );
         let status = say(&mut d, &t, "/status").await;
         for want in [
             "Host: lab-01",
-            "arised ",
-            "OS uptime: 1h 0m 0s",
-            "Boot time: 2023-11-14 21:13:20 UTC",
-            "xrdp.service: active (running)",
+            "Daemon: arised ",
+            "OS uptime: 1h 0m 0s\n(・ω・)",
+            "Boot time: 2023-11-14 21:13:20 UTC\n(・ω・)",
+            "Service xrdp.service: active (running)",
+            "(＾▽＾)",
+            "Host: lab-01",
+            "(＾▽＾)",
         ] {
             assert!(status.contains(want), "missing {want} in {status}");
         }
-        assert_eq!(say(&mut d, &t, "/uptime").await, "OS uptime: 1h 0m 0s");
-        assert_eq!(say(&mut d, &t, "/uptime now").await, "Usage: /uptime");
-        assert_eq!(say(&mut d, &t, "hi").await, "Unknown command. Send /help.");
+        assert_eq!(
+            say(&mut d, &t, "/uptime").await,
+            "OS uptime: 1h 0m 0s\n(・ω・)"
+        );
+        assert_eq!(
+            say(&mut d, &t, "/uptime now").await,
+            "Please try: /uptime\n(・ω・)"
+        );
+        assert_eq!(
+            say(&mut d, &t, "hi").await,
+            "Hmm, I didn’t recognize that command. Send /help and I’ll show you around.\n(＾▽＾)"
+        );
 
         d.ops.uptime = Err(OpError::Unavailable);
-        assert!(say(&mut d, &t, "/status")
-            .await
-            .contains("OS uptime: unavailable\nBoot time: unavailable"));
-        assert!(say(&mut d, &t, "/uptime").await.contains("unavailable"));
+        d.ops.service_state = Err(OpError::Unavailable);
+        let unavailable = say(&mut d, &t, "/status").await;
+        for want in [
+            "OS uptime: unavailable\n(・_・;)",
+            "Boot time: unavailable\n(・_・;)",
+            "Service xrdp.service: unavailable\n(・_・;)",
+        ] {
+            assert!(
+                unavailable.contains(want),
+                "missing {want} in {unavailable}"
+            );
+        }
+        assert_eq!(
+            say(&mut d, &t, "/uptime").await,
+            "OS uptime is unavailable (cannot read /proc/uptime).\n(・_・;）"
+        );
     }
 
     #[tokio::test]
@@ -662,7 +711,7 @@ mod tests {
         assert!(say(&mut d, &t, "/restart").await.contains("disabled"));
         assert_eq!(
             say(&mut d, &t, "/confirm ABCDEFGH").await,
-            "No active reboot request."
+            "There’s no active reboot request.\n(・ω・)"
         );
         assert!(d.ops.mutations().is_empty());
     }
@@ -673,7 +722,7 @@ mod tests {
         let t = FakeTelegram::default();
         assert_eq!(
             say(&mut d, &t, "/restart-service").await,
-            "Restarted xrdp.service."
+            "Restarted xrdp.service.\n(＾▽＾)"
         );
         d.ops.mutation_result = Err(OpError::TimedOut);
         assert!(say(&mut d, &t, "/restart_service")
@@ -682,7 +731,7 @@ mod tests {
         d.ops.mutation_result = Err(OpError::Failed);
         assert_eq!(
             say(&mut d, &t, "/restart_service").await,
-            "Restart of xrdp.service failed."
+            "Restart of xrdp.service failed.\n(；ω；)"
         );
         let argv = ops::restart_argv(&crate::config::ServiceUnit::parse("xrdp.service").unwrap());
         assert_eq!(
@@ -710,7 +759,7 @@ mod tests {
         assert_eq!(code.len(), CODE_LEN);
 
         let wrong = say(&mut d, &t, "/confirm WRONG000").await;
-        assert!(wrong.contains("does not match") && !wrong.contains(&code));
+        assert!(wrong.contains("doesn’t match") && !wrong.contains(&code));
         assert!(d.ops.mutations().is_empty());
 
         let ok = say(&mut d, &t, &format!("/confirm {}", code.to_lowercase())).await;
@@ -723,7 +772,7 @@ mod tests {
 
         assert_eq!(
             say(&mut d, &t, &format!("/confirm {code}")).await,
-            "No active reboot request."
+            "There’s no active reboot request.\n(・ω・)"
         );
         assert_eq!(d.ops.mutations().len(), 1);
     }
@@ -737,19 +786,19 @@ mod tests {
         if first != second {
             assert!(say(&mut d, &t, &format!("/confirm {first}"))
                 .await
-                .contains("does not match"));
+                .contains("doesn’t match"));
         }
         assert_eq!(
             say(&mut d, &t, "/cancel").await,
-            "Reboot request cancelled."
+            "Reboot request cancelled.\n(＾▽＾)"
         );
         assert_eq!(
             say(&mut d, &t, &format!("/confirm {second}")).await,
-            "No active reboot request."
+            "There’s no active reboot request.\n(・ω・)"
         );
         assert_eq!(
             say(&mut d, &t, "/cancel").await,
-            "No active reboot request."
+            "There’s no active reboot request.\n(・ω・)"
         );
         assert!(d.ops.mutations().is_empty());
     }
@@ -762,7 +811,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(15)).await;
         assert_eq!(
             say(&mut d, &t, &format!("/confirm {code}")).await,
-            "No active reboot request."
+            "There’s no active reboot request.\n(・ω・)"
         );
         assert!(d.ops.mutations().is_empty());
     }
@@ -777,7 +826,7 @@ mod tests {
         assert!(d.pending.is_none());
         assert_eq!(
             say(&mut d, &t, "/confirm ABCDEFGH").await,
-            "No active reboot request."
+            "There’s no active reboot request.\n(・ω・)"
         );
     }
 
@@ -799,7 +848,7 @@ mod tests {
             assert_eq!(d.ops.mutations(), vec![ops::reboot_argv()]);
             assert_eq!(
                 say(&mut d, &t, &format!("/confirm {code}")).await,
-                "No active reboot request."
+                "There’s no active reboot request.\n(・ω・)"
             );
             assert_eq!(d.ops.mutations().len(), 1);
         }

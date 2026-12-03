@@ -62,6 +62,7 @@ impl Transport for FakeTelegram {
 
 pub struct FakeOps {
     pub uptime: Result<Duration, OpError>,
+    pub service_state: Result<String, OpError>,
     pub mutation_result: Result<(), OpError>,
     pub mutations: Mutex<Vec<Vec<String>>>,
 }
@@ -70,6 +71,7 @@ impl Default for FakeOps {
     fn default() -> Self {
         Self {
             uptime: Ok(Duration::from_secs(3_600)),
+            service_state: Ok("active (running)".into()),
             mutation_result: Ok(()),
             mutations: Mutex::default(),
         }
@@ -88,7 +90,7 @@ impl HostOps for FakeOps {
     }
 
     async fn service_state(&self, _unit: &ServiceUnit) -> Result<String, OpError> {
-        Ok("active (running)".into())
+        self.service_state.clone()
     }
 
     async fn run_mutation(&self, argv: &[String]) -> Result<(), OpError> {
