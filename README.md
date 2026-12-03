@@ -29,29 +29,35 @@ When the daemon starts, it discards everything already waiting in the queue. Tha
 
 Keep a colleague or out-of-band power control as the last resort.
 
-## Install (Ubuntu)
+## Install / update (Ubuntu and Debian, x86_64)
 
-Build on a machine that has Rust installed:
+There is currently no published release, signed artifact, or release-verification key. Do not pipe
+an installer from the network into a root shell: obtain and review this repository from a source
+you trust. Build the binary yourself on a trusted machine with Rust:
 
 ```sh
 cargo build --locked --release        # binary at target/release/arised
+mkdir -p /tmp/arise-artifact
+install -m 0755 target/release/arised /tmp/arise-artifact/arised
+install -m 0644 packaging/arise.service /tmp/arise-artifact/arise.service
+install -m 0644 packaging/arise.toml.sample /tmp/arise-artifact/arise.toml.sample
+sudo sh packaging/install.sh /tmp/arise-artifact
 ```
 
+The installer requires explicit root invocation, rejects non-x86_64 hosts and requires all three
+artifacts. It creates a missing config from the disabled-actions sample, but never overwrites an
+existing config, token, or sudoers file. Updates replace only the executable and service unit;
+existing credentials, config, and privilege grants are preserved. It does not create or enable
+sudoers grants, enable the service, or start it. Review the script and artifacts before running it
+with root permissions.
+
 1. **Create the bot.** In Telegram, open @BotFather, send `/newbot`, and keep the token secret. Use one dedicated bot per host.
-2. **Create the account and install the files.**
-   ```sh
-   sudo useradd --system --no-create-home --shell /usr/sbin/nologin arise
-   sudo install -o root -g root -m 0755 target/release/arised /usr/local/bin/arised
-   sudo install -d -o root -g arise -m 0750 /etc/arise
-   sudo install -o root -g arise -m 0640 packaging/arise.toml.sample /etc/arise/arise.toml
-   sudo install -o root -g root -m 0644 packaging/arise.service /etc/systemd/system/arise.service
-   ```
-3. **Store the token** as a root-owned 0600 file. systemd passes it to the daemon as the `telegram_bot_token` credential, so the token never appears in arguments or shell history:
+2. **Store the token** as a root-owned 0600 file. systemd passes it to the daemon as the `telegram_bot_token` credential, so the token never appears in arguments or shell history:
    ```sh
    sudo install -o root -g root -m 0600 /dev/null /etc/arise/telegram_bot_token
    sudoedit /etc/arise/telegram_bot_token     # paste the token, save
    ```
-4. **Find your IDs** without a third-party bot. Keep `arised` stopped, because a running daemon consumes and discards updates.
+3. **Find your IDs** without a third-party bot. Keep `arised` stopped, because a running daemon consumes and discards updates.
    - Send any message to your bot in a private chat.
    - Read it back with `curl` from your own shell. The `-K` option reads the URL from a file, so the token stays out of process arguments:
      ```sh
@@ -59,13 +65,13 @@ cargo build --locked --release        # binary at target/release/arised
      ```
     - In the returned JSON, find the update for the message you just sent: use `result[].message.from.id` for `allowed_user_id` and `result[].message.chat.id` for `allowed_chat_id`. These are numeric IDs (including a possibly negative chat ID); copy the values exactly. For a private chat, the two IDs are normally equal.
    - Edit `host_label` in `/etc/arise/arise.toml`.
-5. **Start with every action disabled**: leave `service_unit` unset and `reboot_enabled = false`.
+4. **Set your host label and IDs** in `/etc/arise/arise.toml`; leave `service_unit` unset and `reboot_enabled = false` to start with every action disabled.
    ```sh
    sudo systemctl daemon-reload
    sudo systemctl enable --now arise.service
    ```
    Send `/status` and `/help` and check the replies.
-6. **Enable only the actions you need.**
+5. **Enable only the actions you need.**
    - Set `service_unit` to an installed system service (check with `systemctl status <unit>`), and/or set `reboot_enabled = true`.
     - Render the sudoers template, remove every grant for an action that remains disabled, and verify that the rendered file contains **only grants for enabled actions** before validating or installing it:
      ```sh
