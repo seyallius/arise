@@ -24,7 +24,7 @@ service_state=$(systemctl show --property=ActiveState --value arise.service) || 
 }
 case "$service_state" in
     active) was_active=1 ;;
-    inactive|failed|activating|deactivating|maintenance|reloading|refreshing|unknown|'')
+    inactive|failed)
         ;;
     *)
         echo "Unexpected arise.service state; installation aborted." >&2
