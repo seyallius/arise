@@ -17,6 +17,11 @@ for file in arised arise.service arise.toml.sample; do
 done
 [ -x "$artifact/arised" ] || { echo "arised must be executable." >&2; exit 1; }
 
+was_active=0
+if systemctl is-active --quiet arise.service; then
+    was_active=1
+fi
+
 if ! getent passwd arise >/dev/null; then
     useradd --system --no-create-home --shell /usr/sbin/nologin arise
 fi
@@ -25,9 +30,13 @@ install -d -o root -g arise -m 0750 /etc/arise
 install -o root -g root -m 0755 "$artifact/arised" /usr/local/bin/arised
 install -o root -g root -m 0644 "$artifact/arise.service" /etc/systemd/system/arise.service
 systemctl daemon-reload
+if [ "$was_active" -eq 1 ]; then
+    systemctl restart arise.service
+fi
 
 cat <<'EOF'
-Installed/updated the binary and service. Existing config, token, and sudoers were left untouched.
+Installed/updated the binary and service. An already-active service was restarted; an inactive
+service remains inactive. Existing config, token, and sudoers were left untouched.
 Before starting for the first time:
   1. Create a Telegram bot with @BotFather.
   2. Create /etc/arise/telegram_bot_token as root:root mode 0600 and enter the token with sudoedit.
