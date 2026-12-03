@@ -51,7 +51,8 @@ existing credentials, config, and privilege grants are preserved. It does not cr
 sudoers grants, enable the service, or start an inactive service. If `arise.service` was active
 before installation/update, it is restarted after the files are installed and systemd is reloaded;
 otherwise it is left inactive. Review the script and artifacts before running it with root
-permissions.
+permissions. If systemd cannot report the service state, installation aborts before changing
+system files.
 
 1. **Create the bot.** In Telegram, open @BotFather, send `/newbot`, and keep the token secret. Use one dedicated bot per host.
 2. **Store the token** as a root-owned 0600 file. systemd passes it to the daemon as the `telegram_bot_token` credential, so the token never appears in arguments or shell history:

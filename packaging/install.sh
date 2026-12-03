@@ -18,9 +18,19 @@ done
 [ -x "$artifact/arised" ] || { echo "arised must be executable." >&2; exit 1; }
 
 was_active=0
-if systemctl is-active --quiet arise.service; then
-    was_active=1
-fi
+service_state=$(systemctl show --property=ActiveState --value arise.service) || {
+    echo "Could not determine arise.service state; installation aborted." >&2
+    exit 1
+}
+case "$service_state" in
+    active) was_active=1 ;;
+    inactive|failed|activating|deactivating|maintenance|reloading|refreshing|unknown|'')
+        ;;
+    *)
+        echo "Unexpected arise.service state; installation aborted." >&2
+        exit 1
+        ;;
+esac
 
 if ! getent passwd arise >/dev/null; then
     useradd --system --no-create-home --shell /usr/sbin/nologin arise
