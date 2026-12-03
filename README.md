@@ -57,7 +57,7 @@ cargo build --locked --release        # binary at target/release/arised
      ```sh
      sudo sh -c 'printf "url = \"https://api.telegram.org/bot%s/getUpdates\"\n" "$(cat /etc/arise/telegram_bot_token)"' | curl -s -K -
      ```
-   - Copy `message.from.id` into `allowed_user_id` and `message.chat.id` into `allowed_chat_id`. They are equal for a private chat.
+    - In the returned JSON, find the update for the message you just sent: use `result[].message.from.id` for `allowed_user_id` and `result[].message.chat.id` for `allowed_chat_id`. These are numeric IDs (including a possibly negative chat ID); copy the values exactly. For a private chat, the two IDs are normally equal.
    - Edit `host_label` in `/etc/arise/arise.toml`.
 5. **Start with every action disabled**: leave `service_unit` unset and `reboot_enabled = false`.
    ```sh
@@ -67,7 +67,7 @@ cargo build --locked --release        # binary at target/release/arised
    Send `/status` and `/help` and check the replies.
 6. **Enable only the actions you need.**
    - Set `service_unit` to an installed system service (check with `systemctl status <unit>`), and/or set `reboot_enabled = true`.
-   - Render the sudoers template, keep only the matching lines, then validate and install it:
+    - Render the sudoers template, remove every grant for an action that remains disabled, and verify that the rendered file contains **only grants for enabled actions** before validating or installing it:
      ```sh
      sed 's/@SERVICE_UNIT@/xrdp.service/' packaging/arise.sudoers.in > /tmp/arise.sudoers
      sudoedit /tmp/arise.sudoers        # delete lines for disabled actions
