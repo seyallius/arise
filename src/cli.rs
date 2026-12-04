@@ -15,20 +15,23 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::Duration,
 };
+use tokio::io::AsyncReadExt;
 
-const USAGE: &str = "Usage: arise [setup | enable | update [--restart] | apply [--recovery] | daemon [--config PATH] [--token-file PATH] | --help]";
+const USAGE: &str = "Usage: arise [setup | enable | update [--restart] | apply [--recovery] | logs --export | daemon [--config PATH] [--token-file PATH] | --help]";
 const TOKEN_FILE: &str = "telegram_bot_token";
 const CONFIG_FILE: &str = "arise.toml";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CONFIG: u64 = 65_536;
 const MAX_TOKEN: u64 = 1_024;
+const MAX_SNAPSHOT: u64 = 4 * 1024 * 1024;
+const SNAPSHOT_FILE: &str = "arise.log";
 
 pub async fn run(
     command: Option<&str>,
@@ -41,8 +44,9 @@ pub async fn run(
         (Some("update"), Some("--restart"), None) => "update-restart",
         (Some("apply"), None, None) => "apply",
         (Some("apply"), Some("--recovery"), None) => "recovery",
+        (Some("logs"), Some("--export"), None) => "export",
         (Some("--help" | "-h"), None, None) => {
-            println!("{USAGE}\n  setup             Pair a private Telegram chat and install the boot service\n  enable            Enable the installed system service at boot and start it now\n  update            Deploy this executable, preserving system settings\n  update --restart  Also start the service if it is stopped\n  apply             Deploy ~/.arise settings without changing recovery permissions\n  apply --recovery  Explicitly replace the CLI-managed recovery permissions\n  daemon            Run the recovery daemon in the foreground");
+            println!("{USAGE}\n  setup             Pair a private Telegram chat and install the boot service\n  enable            Enable the installed system service at boot and start it now\n  update            Deploy this executable, preserving system settings\n  update --restart  Also start the service if it is stopped\n  apply             Deploy ~/.arise settings without changing recovery permissions\n  apply --recovery  Explicitly replace the CLI-managed recovery permissions\n  logs --export     Save a private snapshot of the arise.service journal\n  daemon            Run the recovery daemon in the foreground");
             return Ok(());
         }
         _ => return Err(USAGE.into()),
@@ -52,13 +56,21 @@ pub async fn run(
     let (config, token) = if matches!(mode, "enable" | "update" | "update-restart") {
         (String::new(), String::new())
     } else {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or("HOME is unset")?;
-        if !home.is_absolute() {
-            return Err("HOME must be an absolute path".into());
+        let dir = operator_dir()?;
+        if mode == "export" {
+            let mut command = tokio::process::Command::new("/usr/bin/sudo");
+            command.args([
+                "--",
+                "/usr/bin/journalctl",
+                "--unit=arise.service",
+                "--lines=1000",
+                "--no-pager",
+                "--quiet",
+            ]);
+            export_logs(&dir, uid, command).await?;
+            println!("Saved ~/.arise/arise.log.");
+            return Ok(());
         }
-        let dir = home.join(".arise");
         if mode == "setup" {
             if [
                 "/etc/arise",
@@ -79,7 +91,7 @@ pub async fn run(
             }
         }
         let meta = fs::symlink_metadata(&dir).map_err(|_| "cannot open ~/.arise")?;
-        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
+        if !private_operator_dir(&meta, uid) {
             return Err("~/.arise must be your own directory with mode 0700".into());
         }
         let config = local_file(&dir.join(CONFIG_FILE), uid, MAX_CONFIG)?;
@@ -112,9 +124,95 @@ fn operator_uid() -> Result<u32, String> {
         .filter(|_| output.status.success())
         .ok_or("cannot determine operator UID")?;
     if uid == 0 {
-        return Err("run arise as your regular user; it requests sudo only for deployment".into());
+        return Err("run arise as your regular user".into());
     }
     Ok(uid)
+}
+
+fn operator_dir() -> Result<PathBuf, String> {
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is unset")?;
+    if !home.is_absolute() {
+        return Err("HOME must be an absolute path".into());
+    }
+    Ok(home.join(".arise"))
+}
+
+fn private_operator_dir(meta: &fs::Metadata, uid: u32) -> bool {
+    meta.is_dir() && meta.uid() == uid && meta.mode() & 0o777 == 0o700
+}
+
+async fn export_logs(
+    dir: &Path,
+    uid: u32,
+    mut command: tokio::process::Command,
+) -> Result<(), String> {
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|_| "cannot open ~/.arise")?;
+    let meta = directory
+        .metadata()
+        .map_err(|_| "cannot inspect ~/.arise")?;
+    if !private_operator_dir(&meta, uid) {
+        return Err("~/.arise must be your own directory with mode 0700".into());
+    }
+
+    // Keep staging and replacement relative to the directory we validated.
+    let dir = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    let destination = dir.join(SNAPSHOT_FILE);
+    match fs::symlink_metadata(&destination) {
+        Ok(meta) if meta.is_file() && meta.uid() == uid => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err("~/.arise/arise.log must be your own regular file".into()),
+    }
+
+    let snapshot = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut child = command
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| "cannot start journal export")?;
+        let mut snapshot = Vec::new();
+        child
+            .stdout
+            .take()
+            .expect("piped journal stdout")
+            .take(MAX_SNAPSHOT + 1)
+            .read_to_end(&mut snapshot)
+            .await
+            .map_err(|_| "cannot read journal export")?;
+        if snapshot.len() as u64 > MAX_SNAPSHOT {
+            return Err("journal export exceeds 4 MiB");
+        }
+        if !child.wait().await.is_ok_and(|status| status.success()) {
+            return Err("journal export command failed");
+        }
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|_| "journal export timed out")??;
+
+    let suffix: String = OsRng
+        .sample_iter(Alphanumeric)
+        .take(16)
+        .map(char::from)
+        .collect();
+    let stage = dir.join(format!(".arise-log.{suffix}"));
+    let write_error = |_| "cannot save ~/.arise/arise.log";
+    let mut file = create_private_file(&stage).map_err(write_error)?;
+    let result = (|| {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(&snapshot)?;
+        file.sync_all()?;
+        fs::rename(&stage, &destination)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(stage);
+    }
+    Ok(result.map_err(write_error)?)
 }
 
 fn local_file(path: &Path, uid: u32, limit: u64) -> Result<String, String> {
@@ -197,13 +295,17 @@ fn publish_local(dir: &Path, config: &str, token: &str) -> io::Result<()> {
 }
 
 fn save_new(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new()
+    let mut file = create_private_file(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+        .open(path)
 }
 
 fn hidden_token() -> Result<String, String> {
@@ -485,6 +587,46 @@ mod tests {
     use super::*;
     use crate::fakes::FakeTelegram;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn journal_export_replaces_snapshot_only_on_success_and_rejects_symlinks() {
+        let suffix: u64 = OsRng.gen();
+        let dir = env::temp_dir().join(format!("arise-log-test.{suffix}"));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let uid = fs::metadata(&dir).unwrap().uid();
+        let snapshot = dir.join(SNAPSHOT_FILE);
+        fs::write(&snapshot, "old snapshot").unwrap();
+
+        let failure = tokio::process::Command::new("/usr/bin/false");
+        assert!(export_logs(&dir, uid, failure).await.is_err());
+        assert_eq!(fs::read_to_string(&snapshot).unwrap(), "old snapshot");
+
+        let mut oversized = tokio::process::Command::new("/usr/bin/head");
+        oversized.args(["-c", &(MAX_SNAPSHOT + 1).to_string(), "/dev/zero"]);
+        assert_eq!(
+            export_logs(&dir, uid, oversized).await.unwrap_err(),
+            "journal export exceeds 4 MiB"
+        );
+        assert_eq!(fs::read_to_string(&snapshot).unwrap(), "old snapshot");
+
+        let fake_journal = || {
+            let mut command = tokio::process::Command::new("/usr/bin/printf");
+            command.arg("new snapshot\n");
+            command
+        };
+        export_logs(&dir, uid, fake_journal()).await.unwrap();
+        assert_eq!(fs::read_to_string(&snapshot).unwrap(), "new snapshot\n");
+        assert_eq!(fs::metadata(&snapshot).unwrap().mode() & 0o777, 0o600);
+
+        let target = dir.join("target");
+        fs::rename(&snapshot, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &snapshot).unwrap();
+        assert!(export_logs(&dir, uid, fake_journal()).await.is_err());
+        assert!(fs::symlink_metadata(&snapshot).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new snapshot\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn publishes_both_local_files_and_never_replaces_existing_settings() {

@@ -42,3 +42,7 @@ If Cargo reports an existing `arise` executable, see [upgrading from a local bui
 Edit `~/.arise/arise.toml` using the [sample config](packaging/arise.toml.sample), then run `~/.cargo/bin/arise apply`. To enable recovery, set `service_unit` to an installed system service and/or set `reboot_enabled = true`, then run `~/.cargo/bin/arise apply --recovery`.
 
 See the [operator guide](OPERATIONS.md) for permissions, token rotation, legacy installs, and rollback. If the bot doesn’t reply, start with [troubleshooting](OPERATIONS.md#troubleshooting).
+
+## Logs
+
+Run `arise logs --export` as your regular user to save a private, on-demand snapshot at `~/.arise/arise.log`. For live logs, run `journalctl -u arise.service -f` with journal read access. See [log export details](OPERATIONS.md#logs).

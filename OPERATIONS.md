@@ -141,12 +141,27 @@ confirming where it came from.
 
 ## Operations
 
-- **Logs:** run `journalctl -u arise.service -f`. Entries are structured (action, authorized IDs, update ID, outcome). They never contain the token, confirmation codes, chat text, raw HTTP errors or subprocess output.
 - **Token rotation:**
   - In @BotFather, use `/revoke` (or `/token`).
   - Edit `~/.arise/telegram_bot_token` in place with a local editor; keep mode 0600.
   - Run `arise apply`. If the token is for a different bot, open its private chat again before sending commands.
 - **Foreground development:** run `arise daemon --config ./arise.toml --token-file ./token`, with the token file at mode 0600.
+
+### Logs
+
+`arise.service` continuously logs to the system journal. For live logs use
+`journalctl -u arise.service -f` with an account that can read the system journal,
+or use `sudo journalctl -u arise.service -f` if authorized. Entries are structured
+(action, authorized IDs, update ID, outcome). They never contain the token,
+confirmation codes, chat text, raw HTTP errors or subprocess output.
+
+Run `arise logs --export` from your regular account to replace `~/.arise/arise.log`
+with a mode-0600 snapshot of up to 1,000 recent `arise.service` entries. CLI setup
+creates `~/.arise`; for a manual installation without that directory, create it
+with `mkdir -m 700 ~/.arise`. The export uses existing sudo permissions for the
+fixed journal read and may prompt for authentication. The file is written as your
+regular user. A failed export, including one over 4 MiB, leaves the previous
+snapshot in place.
 
 ### Troubleshooting
 
