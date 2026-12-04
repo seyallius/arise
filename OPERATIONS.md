@@ -1,7 +1,27 @@
 # Operator guide
 
 See the [README](README.md) for first setup, updates, and everyday configuration. Run setup,
-update, and apply through your Cargo-installed `arise` (by default `~/.cargo/bin/arise`).
+update, and apply through your user-local `arise` (by default `~/.cargo/bin/arise` for Cargo).
+
+## Installation alternatives
+
+- **Prebuilt binary:** Download `arise-linux-x86_64.tar.gz` from
+  [GitHub Releases](https://github.com/seyallius/arise/releases) and extract it with
+  `tar -xzf arise-linux-x86_64.tar.gz`. Run `./arise-linux-x86_64/arise` from the directory
+  where you extracted it. For updates, run the newer extracted executable with `update`.
+  The archive targets x86_64 systemd Linux with glibc 2.35 or later (Ubuntu 22.04 or later,
+  or Debian 12 or later).
+- **Source build:** From a trusted checkout, run `cargo install --path . --locked`.
+  The registry package is `arise-recovery`; both installs provide the `arise` executable.
+- **Custom install location:** Replace `~/.cargo/bin/arise` in the examples with the path
+  to your user-local executable.
+
+### Upgrading from a local build
+
+Older checkouts installed `arise` under a Cargo package also named `arise`. If Cargo reports
+that package already owns the `arise` executable, confirm it is your previous local build
+with `cargo install --list` (using the same install root). Then replace it using
+`cargo install arise-recovery --locked --force` and run the new `arise update`.
 
 ## Commands
 
@@ -86,10 +106,11 @@ from the installed config and credential through your administrator, retaining t
 actions and restrictive local permissions. Existing `/etc/sudoers.d/arise` grants are left
 under administrator control; review and migrate them before using `apply --recovery`.
 
-Cargo now installs only `arise`. If you still see `arised` in your Cargo install root from an
-older local build, check `cargo install --list` for that root. If Cargo still lists that binary
-under `arise`, use `cargo uninstall arise --bin arised` with the same install root. If Cargo no
-longer tracks it, remove only that user-local `bin/arised` after confirming where it came from.
+Current packages install only the `arise` binary. If you still see `arised` in your Cargo
+install root from an older local build, check `cargo install --list` for that root. If Cargo
+still lists that binary under `arise`, use `cargo uninstall arise --bin arised` with the same
+install root. If Cargo no longer tracks it, remove only that user-local `bin/arised` after
+confirming where it came from.
 
 ### Failed deployment and retry
 
@@ -171,3 +192,16 @@ cargo build --locked --release
 systemd-analyze verify packaging/arise.service    # needs the binary installed at /usr/local/bin/arise
 python3 tests/deploy.py                         # temporary paths and fake service/privilege commands
 ```
+
+### Releasing
+
+1. Configure the repository Actions secret `CARGO_REGISTRY_TOKEN` with a crates.io API
+   token. The first release needs permission to publish a new crate. For later releases,
+   use a publish-update token scoped to `arise-recovery`.
+2. Update the version in `Cargo.toml` and `Cargo.lock` as needed, and land the changes on
+   `main`. Push a `v<VERSION>` tag on that commit, for example `v0.1.0`.
+3. The tag workflow verifies the version, tests and packages the crate, publishes to
+   crates.io, then publishes the Linux archive to GitHub Releases. Ordinary `main` pushes
+   only run checks. Rerunning skips a registry version already in the index, uploads the
+   archive if it is missing, and publishes any remaining draft after the archive is ready.
+   A published release that already has the archive is left alone.

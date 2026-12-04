@@ -1,14 +1,18 @@
 [package]
-name = "arise"
+name = "arise-recovery"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled through a private Telegram bot. Monitor, manage, and revive remote machines without requiring VPN access or inbound connections."
 license = "MIT"
 repository = "https://github.com/seyallius/arise"
-include = ["/src/**", "/packaging/**", "/tests/deploy.py", "/Cargo.lock", "/README.md", "/LICENSE"]
+readme = "README.md"
+keywords = ["linux", "systemd", "telegram", "recovery"]
+categories = ["command-line-utilities"]
+include = ["/src/**", "/packaging/**", "/tests/deploy.py", "/Cargo.lock", "/README.md", "/OPERATIONS.md", "/LICENSE"]
 
 [lib]
+name = "arise"
 path = "src/lib.rs"
 
 [[bin]]

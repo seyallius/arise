@@ -9,28 +9,29 @@ Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled thro
 ## First setup
 
 1. In Telegram, send `/newbot` to **@BotFather** and keep the token for a dedicated bot for this host.
-2. On Ubuntu or Debian with systemd and Rust 1.88+, run these commands as your regular user from a trusted checkout:
+2. On Ubuntu or Debian with systemd, install the `arise` executable from crates.io with Rust 1.88+, then run it as your regular user:
 
    ```sh
-   cargo install --path . --locked
+   cargo install arise-recovery --locked
    ~/.cargo/bin/arise
    ```
 
 3. Keep other polling clients stopped. Enter the token at the hidden prompt, choose a host label, then send the CLI’s challenge in the bot’s private chat. Setup gets your user and chat IDs from that message.
 4. Approve administrator sudo access when prompted to install, start, and enable `arise.service` at boot. Send `/status` and `/help`. Recovery actions start disabled.
 
-There is no published package or binary release. If you use a custom Cargo install root, replace `~/.cargo/bin/arise` with its `bin/arise` path throughout.
+Releases target Linux x86_64; native Windows is unsupported. See [installation alternatives](OPERATIONS.md#installation-alternatives) for the prebuilt binary, source installs, and custom paths.
 
 ## Update
 
-From the newer trusted checkout, install the new Cargo copy and run `update` from that copy:
+Install the new Cargo copy and run `update` from that copy:
 
 ```sh
-cargo install --path . --locked
+cargo install arise-recovery --locked
 ~/.cargo/bin/arise update
 ```
 
 Update preserves settings and recovery permissions. An already stopped service stays stopped unless you use `update --restart`.
+If Cargo reports an existing `arise` executable, see [upgrading from a local build](OPERATIONS.md#upgrading-from-a-local-build).
 
 ## Change settings
 
