@@ -1,4 +1,5 @@
-# /etc/arise/arise.toml (root:arise, mode 0640). Unknown keys are rejected.
+# Edit ~/.arise/arise.toml (mode 0600), then run arise apply.
+# The daemon reads the installed root-owned copy. Unknown keys are rejected.
 
 # Short single-line name shown in replies.
 host_label = "workstation-01"

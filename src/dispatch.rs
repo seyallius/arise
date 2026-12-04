@@ -11,8 +11,6 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_AGE_SECS: i64 = 120;
-const MAX_FUTURE_SECS: i64 = 30;
 const MAX_REPLY_CHARS: usize = 1_000;
 const CODE_LEN: usize = 8;
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -153,24 +151,7 @@ impl<O: HostOps> Dispatcher<O> {
         if from.id != self.config.allowed_user_id || m.chat.id != self.config.allowed_chat_id {
             return Err("unauthorized");
         }
-        if m.chat.kind != "private" {
-            return Err("not a private chat");
-        }
-        if m.sender_chat.is_some()
-            || m.forward_origin.is_some()
-            || m.forward_date.is_some()
-            || m.is_automatic_forward == Some(true)
-            || m.edit_date.is_some()
-        {
-            return Err("not an original message");
-        }
-        let Some(age) = now_unix.checked_sub(m.date) else {
-            return Err("stale");
-        };
-        if !(-MAX_FUTURE_SECS..=MAX_AGE_SECS).contains(&age) {
-            return Err("stale");
-        }
-        m.text.as_deref().ok_or("not text")
+        m.original_private_text(now_unix)
     }
 
     async fn run<T: Transport>(&mut self, t: &T, update_id: i64, command: Command, now_unix: i64) {
@@ -620,8 +601,8 @@ mod tests {
             json!({ "forward_date": NOW }),
             json!({ "edit_date": NOW }),
             json!({ "sender_chat": { "id": CHAT } }),
-            json!({ "date": NOW - MAX_AGE_SECS - 1 }),
-            json!({ "date": NOW + MAX_FUTURE_SECS + 1 }),
+            json!({ "date": NOW - 121 }),
+            json!({ "date": NOW + 31 }),
             json!({ "date": i64::MIN }),
             json!({ "date": i64::MAX }),
             json!({ "text": null }),
@@ -639,7 +620,7 @@ mod tests {
         assert!(t.sent().is_empty());
         assert!(d.pending.is_none());
 
-        for date in [NOW - MAX_AGE_SECS, NOW + MAX_FUTURE_SECS] {
+        for date in [NOW - 120, NOW + 30] {
             d.handle(
                 &t,
                 &update(4, message("/uptime", json!({ "date": date }))),

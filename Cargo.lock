@@ -6,6 +6,7 @@ version = 3
 name = "arise"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rand 0.8.8",
  "reqwest",
  "serde",

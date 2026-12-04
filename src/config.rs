@@ -98,7 +98,7 @@ fn default_ttl_secs() -> u64 {
     DEFAULT_TTL_SECS
 }
 
-fn validate_label(label: &str) -> Result<(), String> {
+pub(crate) fn validate_label(label: &str) -> Result<(), String> {
     let chars = label.chars().count();
     if chars == 0
         || chars > MAX_LABEL_CHARS

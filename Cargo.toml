@@ -2,16 +2,25 @@
 name = "arise"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 description = "Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled through a private Telegram bot. Monitor, manage, and revive remote machines without requiring VPN access or inbound connections."
 license = "MIT"
-publish = false
+repository = "https://github.com/seyallius/arise"
+include = ["/src/**", "/packaging/**", "/tests/deploy.py", "/Cargo.lock", "/README.md", "/LICENSE"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "arise"
+path = "src/bin/arise.rs"
 
 [[bin]]
 name = "arised"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

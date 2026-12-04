@@ -18,6 +18,8 @@ const BACKOFF_BASE_MS: u64 = 1_000;
 const BACKOFF_CAP_MS: u64 = 60_000;
 const DEFAULT_RETRY_AFTER_SECS: u64 = 5;
 const MAX_RETRY_AFTER_SECS: u64 = 3_600;
+const MAX_AGE_SECS: i64 = 120;
+const MAX_FUTURE_SECS: i64 = 30;
 
 // ---- Public types ----
 
@@ -50,6 +52,31 @@ pub struct Message {
     pub forward_date: Option<IgnoredAny>,
     pub is_automatic_forward: Option<bool>,
     pub edit_date: Option<IgnoredAny>,
+}
+
+impl Message {
+    /// Also used for pairing, before any authorized IDs have been configured.
+    pub fn original_private_text(&self, now: i64) -> Result<&str, &'static str> {
+        if self.from.as_ref().is_none_or(|user| user.is_bot) {
+            return Err("missing or bot sender");
+        }
+        if self.chat.kind != "private" {
+            return Err("not a private chat");
+        }
+        if self.sender_chat.is_some()
+            || self.forward_origin.is_some()
+            || self.forward_date.is_some()
+            || self.is_automatic_forward == Some(true)
+            || self.edit_date.is_some()
+        {
+            return Err("not an original message");
+        }
+        let age = now.checked_sub(self.date).ok_or("stale")?;
+        if !(-MAX_FUTURE_SECS..=MAX_AGE_SECS).contains(&age) {
+            return Err("stale");
+        }
+        self.text.as_deref().ok_or("not text")
+    }
 }
 
 #[derive(Debug, Deserialize)]

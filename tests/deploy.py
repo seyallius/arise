@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Exercise the deployment helper on temporary paths with fake privileged commands."""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+UNIT = (ROOT / "packaging/arise.service").read_text()
+CONFIG = b"host_label='test'\nallowed_user_id=1\nallowed_chat_id=1\n"
+RECOVERY = CONFIG + b"reboot_enabled=true\n"
+TOKEN = b"1234:fixture"
+GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n"
+DAEMON = b"""#!/bin/sh
+[ "$1" = --check-apply ] || exit 99
+if [ "${4:-}" = --recovery ] && grep -q '^reboot_enabled=true$' "$3"; then
+    echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot'
+fi
+"""
+
+
+class DeployTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="arise-deploy-test.")
+        self.addCleanup(scratch.cleanup)
+        self.base = Path(scratch.name)
+        for path in ("etc/systemd/system", "etc/sudoers.d", "usr/local/bin", "fake"):
+            (self.base / path).mkdir(parents=True)
+        for path in self.base.rglob("*"):
+            path.chmod(0o755)
+        self.mock("getent", '[ -f "$BASE/account" ] || exit 2; echo arise:x:997:983::/home/arise:/usr/sbin/nologin')
+        self.mock("useradd", 'touch "$BASE/account"')
+        self.mock("userdel", 'rm "$BASE/account"')
+        self.mock("groupdel", "exit 99")
+        self.mock("chgrp", "exit 0")
+        self.mock("id", """
+            case "$*" in
+                -u) echo 0;;
+                '-u arise') echo 997;;
+                '-g arise'|'-G arise') echo 983;;
+                '-gn arise') echo arise;;
+                *) exit 99;;
+            esac
+        """)
+        self.mock("systemctl", """
+            case "$*" in
+                'show --property=ActiveState --property=SubState arise.service')
+                    if [ -f "$BASE/transition" ]; then
+                        printf 'ActiveState=activating\\nSubState=%s\\n' "$(cat "$BASE/transition")"
+                    elif [ -f "$BASE/active" ]; then
+                        printf 'ActiveState=active\\nSubState=running\\n'
+                    else
+                        printf 'ActiveState=inactive\\nSubState=dead\\n'
+                    fi;;
+                'show --property=FragmentPath --value arise.service')
+                    unit="$BASE/etc/systemd/system/arise.service"
+                    if [ -f "$unit" ]; then echo "$unit"; fi;;
+                'show --property=DropInPaths --value arise.service') :;;
+                'daemon-reload') :;;
+                'enable --now arise.service')
+                    touch "$BASE/enabled" "$BASE/active"
+                    if [ -f "$BASE/fail-enable" ]; then
+                        rm "$BASE/fail-enable"; exit 1
+                    fi;;
+                'disable --now arise.service') rm -f "$BASE/enabled" "$BASE/active";;
+                'restart arise.service')
+                    echo restart >>"$BASE/restarts"
+                    if [ -f "$BASE/fail-restart" ] || [ -f "$BASE/fail-restart-always" ]; then
+                        rm -f "$BASE/fail-restart" "$BASE/active"; exit 1
+                    fi
+                    touch "$BASE/active";;
+                'is-active --quiet arise.service') [ -f "$BASE/active" ];;
+                'stop arise.service')
+                    echo stop >>"$BASE/restarts"
+                    rm -f "$BASE/active" "$BASE/transition";;
+                *) exit 99;;
+            esac
+        """)
+        self.mock("visudo", """
+            case "$1" in
+                -cf) [ -f "$2" ];;
+                -c)
+                    echo '/etc/sudoers: parsed OK'
+                    grants="$BASE/etc/sudoers.d/arise-cli"
+                    if [ -f "$grants" ] && [ ! -f "$BASE/ignore-include" ]; then
+                        echo "$grants: parsed OK"
+                    fi;;
+                *) exit 99;;
+            esac
+        """)
+        self.mock("sudo", """
+            [ "$*" = '-n -l -U arise' ] || exit 99
+            grants="$BASE/etc/sudoers.d/arise-cli"
+            if [ -f "$BASE/broad-policy" ]; then
+                printf 'User arise may run the following commands on test:\\n    (root) NOPASSWD: ALL\\n'
+            elif [ -s "$grants" ]; then
+                printf 'User arise may run the following commands on test:\\n'
+                sed 's/^arise ALL=/    /' "$grants"
+            else
+                printf 'User arise is not allowed to run sudo on test.\\n'; exit 1
+            fi
+        """)
+        self.mock("mv", """
+            case "$4" in
+                "$BASE"/etc/arise/*|"$BASE"/usr/local/bin/arised)
+                    [ ! -f "$BASE/transition" ] || exit 98;;
+            esac
+            if [ -f "$BASE/fail-move" ] && [ "$4" = "$BASE/$(cat "$BASE/fail-move")" ]; then
+                rm "$BASE/fail-move"; exit 1
+            fi
+            exec /usr/bin/mv "$@"
+        """)
+
+        script = (ROOT / "packaging/deploy.sh").read_text()
+        script = re.sub(r"(?<![\w$])/etc(?=/|[ '\n])", f"{self.base}/etc", script)
+        script = re.sub(r"(?<![\w$])/usr/local(?=/|[ '\n])", f"{self.base}/usr/local", script)
+        script = script.replace("for dir in / ", f"for dir in {self.base} ")
+        script = script.replace(" /usr ", f" {self.base}/usr ")
+        script = script.replace("PATH=/usr/sbin:", f"PATH={self.base}/fake:/usr/sbin:")
+        script = script.replace('stat -c %u -- "$1")" = 0', f'stat -c %u -- "$1")" = {os.getuid()}')
+        self.script = script.replace("= 600:0", f"= 600:{os.getgid()}")
+
+        self.config = self.base / "etc/arise/arise.toml"
+        self.token = self.base / "etc/arise/telegram_bot_token"
+        self.binary = self.base / "usr/local/bin/arised"
+        self.grants = self.base / "etc/sudoers.d/arise-cli"
+
+    def mock(self, name, body):
+        path = self.base / "fake" / name
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        path.chmod(0o755)
+
+    def deploy(self, mode, config=b"", token=b"", binary=b"", success=True):
+        fd = os.memfd_create("arise-deploy", os.MFD_CLOEXEC)
+        try:
+            data = f"{len(config)} {len(token)} {len(binary)}\n".encode() + config + token + binary
+            with os.fdopen(os.dup(fd), "wb") as stream:
+                stream.write(data)
+            result = subprocess.run(
+                ["/bin/sh", "-c", self.script, "arise-deploy", mode, UNIT, str(os.getpid()), str(fd)],
+                env={**os.environ, "SUDO_UID": str(os.getuid()), "BASE": str(self.base)},
+                capture_output=True, text=True, timeout=10,
+            )
+        finally:
+            os.close(fd)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        self.stdout = result.stdout
+        return result.stderr
+
+    def setup_service(self, success=True):
+        return self.deploy("setup", CONFIG, TOKEN, DAEMON, success=success)
+
+    def test_setup_rolls_back_partial_files_and_enable_then_can_retry(self):
+        (self.base / "fail-move").write_text("usr/local/bin/arised")
+        self.setup_service(success=False)
+        self.assertFalse(self.config.parent.exists())
+        self.assertFalse((self.base / "account").exists())
+        (self.base / "fail-enable").touch()
+        self.setup_service(success=False)
+        self.assertFalse((self.base / "enabled").exists())
+        self.assertFalse((self.base / "active").exists())
+        self.assertFalse(self.binary.exists())
+        self.setup_service()
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertTrue((self.base / "enabled").exists())
+
+    def test_apply_rolls_back_files_and_grants_when_restart_fails(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        (self.base / "fail-restart").touch()
+        self.deploy("recovery", CONFIG, b"5678:new", success=False)
+        self.assertEqual(self.config.read_bytes(), RECOVERY)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertEqual(self.grants.read_bytes(), GRANT)
+        self.assertTrue((self.base / "active").exists())
+        self.deploy("recovery", CONFIG, b"5678:new")
+        self.assertEqual(self.grants.read_bytes(), b"")
+        self.assertEqual(self.token.read_bytes(), b"5678:new")
+
+    def test_requires_loaded_exact_sudo_policy_and_restores_partial_apply(self):
+        self.setup_service()
+        marker = self.base / "ignore-include"
+        marker.touch()
+        self.assertIn("does not include", self.deploy("recovery", RECOVERY, TOKEN, success=False))
+        marker.unlink()
+        marker = self.base / "broad-policy"
+        marker.touch()
+        self.assertIn("differ from", self.deploy("recovery", RECOVERY, TOKEN, success=False))
+        marker.unlink()
+        (self.base / "fail-move").write_text("etc/arise/telegram_bot_token")
+        self.deploy("recovery", RECOVERY, b"5678:new", success=False)
+        self.assertFalse(self.grants.exists())
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+
+    def test_update_rolls_back_and_never_implicitly_starts_a_stopped_service(self):
+        self.setup_service()
+        (self.base / "fail-restart").touch()
+        self.deploy("update", binary=DAEMON + b"\n# upgrade\n", success=False)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertTrue((self.base / "active").exists())
+        marker = self.base / "fail-restart-always"
+        marker.touch()
+        output = self.deploy("update", binary=DAEMON + b"\n# upgrade\n", success=False)
+        self.assertIn("arise update --restart", output)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertFalse((self.base / "active").exists())
+        marker.unlink()
+        self.deploy("update", binary=DAEMON + b"\n# upgrade\n")
+        self.assertFalse((self.base / "active").exists())
+        self.deploy("update-restart", binary=DAEMON + b"\n# upgrade\n")
+        self.assertTrue((self.base / "active").exists())
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+
+    def test_scheduled_restart_is_quiesced_then_resumed_for_repairs(self):
+        self.setup_service()
+        active = self.base / "active"
+        transition = self.base / "transition"
+        events = self.base / "restarts"
+        active.unlink()
+        transition.write_text("auto-restart")
+        (self.base / "fail-restart").touch()
+        self.deploy("apply", CONFIG, b"5678:new", success=False)
+        self.assertEqual(events.read_text(), "stop\nrestart\nrestart\n")
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertTrue(active.exists())
+        active.unlink()
+        transition.write_text("auto-restart")
+        self.deploy("apply", CONFIG, b"5678:new")
+        self.assertEqual(self.token.read_bytes(), b"5678:new")
+        self.assertIn("arise.service started.", self.stdout)
+        active.unlink()
+        transition.write_text("auto-restart-queued")
+        self.deploy("update-restart", binary=DAEMON + b"\n# upgrade\n")
+        self.assertTrue(active.exists())
+
+    def test_unrelated_transition_is_rejected_and_stopped_apply_reports_no_start(self):
+        self.setup_service()
+        (self.base / "active").unlink()
+        transition = self.base / "transition"
+        transition.write_text("start")
+        error = self.deploy("update-restart", binary=DAEMON + b"\n# upgrade\n", success=False)
+        self.assertIn("unexpected service state (activating/start)", error)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertFalse((self.base / "restarts").exists())
+        transition.unlink()
+        self.deploy("apply", CONFIG, b"5678:new")
+        self.assertIn("was stopped and was not started", self.stdout)
+        self.assertFalse((self.base / "active").exists())
+
+    def test_installer_finds_cli_on_path_or_at_a_custom_location(self):
+        self.mock("arise", 'printf "on PATH: %s\\n" "$*"')
+        self.mock("custom-arise", 'printf "explicit: %s\\n" "$*"')
+        cargo = self.base / "cargo"
+        (cargo / "bin").mkdir(parents=True)
+        (cargo / "bin/arise").symlink_to(self.base / "fake/custom-arise")
+        command = ["/bin/sh", ROOT / "packaging/install.sh", "update", "--restart"]
+        env = {"HOME": str(self.base), "PATH": f"{self.base}/fake:/usr/bin"}
+        if os.getuid() == 0:
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("regular user", result.stderr)
+            return
+        self.assertEqual(subprocess.check_output(command, env=env, text=True), "on PATH: update --restart\n")
+        for override in (
+            {"CARGO_INSTALL_ROOT": str(cargo)},
+            {"CARGO_HOME": str(cargo)},
+            {"ARISE_CLI": str(self.base / "fake/custom-arise")},
+        ):
+            self.assertEqual(
+                subprocess.check_output(command, env={**env, **override}, text=True),
+                "explicit: update --restart\n",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

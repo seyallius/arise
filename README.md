@@ -29,72 +29,110 @@ When the daemon starts, it discards everything already waiting in the queue. Tha
 
 Keep a colleague or out-of-band power control as the last resort.
 
-## Install / update (Ubuntu and Debian, x86_64)
+## Quick start (Ubuntu and Debian with systemd)
 
-There is currently no published release, signed artifact, or release-verification key. Do not pipe
-an installer from the network into a root shell: obtain and review this repository from a source
-you trust. Build the binary yourself on a trusted machine with Rust:
+In Telegram, open **@BotFather**, send `/newbot`, and keep the token for a dedicated bot for this
+host. From a trusted checkout, as your regular user, with Rust 1.88 or later:
 
 ```sh
-cargo build --locked --release        # binary at target/release/arised
-mkdir -p /tmp/arise-artifact
-install -m 0755 target/release/arised /tmp/arise-artifact/arised
-install -m 0644 packaging/arise.service /tmp/arise-artifact/arise.service
-install -m 0644 packaging/arise.toml.sample /tmp/arise-artifact/arise.toml.sample
-sudo sh packaging/install.sh /tmp/arise-artifact
+cargo install --path . --locked
+arise
 ```
 
-The installer requires explicit root invocation, rejects non-x86_64 hosts and requires all three
-artifacts. It creates a missing config from the disabled-actions sample, but never overwrites an
-existing config, token, or sudoers file. Updates replace only the executable and service unit;
-existing credentials, config, and privilege grants are preserved. It does not create or enable
-sudoers grants, enable the service, or start an inactive service. If `arise.service` was active
-before installation/update, it is restarted after the files are installed and systemd is reloaded;
-otherwise it is left stopped and is not started. The installer proceeds only when the service is
-explicitly `inactive` or `failed`; transitional, unknown, empty, and unrecognized states abort before
-changing system files. Review the script and artifacts before running it with root permissions.
+If Cargo's bin directory isn't on `PATH`, run `~/.cargo/bin/arise` (or use your configured install
+root). Registry installation and `cargo binstall` require publication; there is no published
+package or release yet. `sh packaging/install.sh` delegates to the Cargo-installed CLI. The
+wrapper checks `CARGO_INSTALL_ROOT` or `CARGO_HOME`, then `PATH`, then `~/.cargo/bin`. For a
+custom root selected with `--root` or Cargo's `[install]` config, add its `bin` to `PATH` or
+set `ARISE_CLI` to the absolute path of its `arise` executable.
 
-1. **Create the bot.** In Telegram, open @BotFather, send `/newbot`, and keep the token secret. Use one dedicated bot per host.
-2. **Store the token** as a root-owned 0600 file. systemd passes it to the daemon as the `telegram_bot_token` credential, so the token never appears in arguments or shell history:
-   ```sh
-   sudo install -o root -g root -m 0600 /dev/null /etc/arise/telegram_bot_token
-   sudoedit /etc/arise/telegram_bot_token     # paste the token, save
-   ```
-3. **Find your IDs** without a third-party bot. Keep `arised` stopped, because a running daemon consumes and discards updates.
-   - Send any message to your bot in a private chat.
-   - Read it back with `curl` from your own shell. The `-K` option reads the URL from a file, so the token stays out of process arguments:
-     ```sh
-     sudo sh -c 'printf "url = \"https://api.telegram.org/bot%s/getUpdates\"\n" "$(cat /etc/arise/telegram_bot_token)"' | curl -s -K -
-     ```
-    - In the returned JSON, find the update for the message you just sent: use `result[].message.from.id` for `allowed_user_id` and `result[].message.chat.id` for `allowed_chat_id`. These are numeric IDs (including a possibly negative chat ID); copy the values exactly. For a private chat, the two IDs are normally equal.
-   - Edit `host_label` in `/etc/arise/arise.toml`.
-4. **Set your host label and IDs** in `/etc/arise/arise.toml`; leave `service_unit` unset and `reboot_enabled = false` to start with every action disabled.
-   ```sh
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now arise.service
-   ```
-   Send `/status` and `/help` and check the replies.
-5. **Enable only the actions you need.**
-   - Set `service_unit` to an installed system service (check with `systemctl status <unit>`), and/or set `reboot_enabled = true`.
-    - Render the sudoers template, remove every grant for an action that remains disabled, and verify that the rendered file contains **only grants for enabled actions** before validating or installing it:
-     ```sh
-     sed 's/@SERVICE_UNIT@/xrdp.service/' packaging/arise.sudoers.in > /tmp/arise.sudoers
-     sudoedit /tmp/arise.sudoers        # delete lines for disabled actions
-     sudo visudo -cf /tmp/arise.sudoers && sudo install -o root -g root -m 0440 /tmp/arise.sudoers /etc/sudoers.d/arise
-     sudo systemctl restart arise.service
-     ```
-   - Check that `/usr/bin/sudo` and `/usr/bin/systemctl` exist at those paths on the target.
-   - Check the grants from the service account without running either action: `sudo -l -U arise`.
+Enter the hidden token and accept or edit the host label. Open the bot's private chat and send
+the fresh challenge printed by the CLI. Keep other polling clients stopped and keep the
+challenge private. The CLI derives the sender and chat IDs from that original message and saves
+them with the label in `~/.arise/arise.toml`. The token is stored in
+`~/.arise/telegram_bot_token`. Both files are mode 0600 and are published together in a
+mode-0700 directory. Setup never replaces an existing `~/.arise`.
+
+The CLI then requests sudo to install and start `arise.service` and enable it at boot. The
+service runs under a dedicated non-login account from a root-owned copy at
+`/usr/local/bin/arised`. systemd loads the token from a root-owned 0600 credential source;
+changes under `~/.arise` only take effect when applied. Send `/status` and `/help` once startup
+completes. Recovery actions start disabled.
+
+Deployment requires **full administrator sudo trust**: it runs an embedded `/bin/sh` helper as
+root and installs code from the Cargo build you invoked. Run only a trusted build, and don't
+add a sudoers rule authorizing the helper shell for a restricted user. The exact sudoers
+grants below are for the dedicated daemon account, separate from installation access.
+
+### Settings and recovery actions
+
+Edit `~/.arise/arise.toml` (see [the sample](packaging/arise.toml.sample)), then run `arise apply`.
+This validates the configuration and deploys the settings and token. It restarts a running
+service, or pauses and resumes a scheduled automatic restart (for example, during a crash
+loop after token rotation). It leaves a stopped service stopped and preserves boot enablement
+and recovery grants.
+
+To opt into recovery, set `service_unit` to the installed system service to restart and/or
+`reboot_enabled = true` in the same file, then explicitly run `arise apply --recovery`. The CLI
+validates the full sudoers policy, confirms it includes the managed file, and compares the
+daemon account's effective `sudo -l` permissions to the selected exact commands without
+executing them. If this check is unavailable or finds additional grants, apply fails. Use
+the same command after removing `service_unit` or setting `reboot_enabled = false` to revoke
+the corresponding grant. Disable recovery before changing the paired user or chat.
 
 A service in a user session (for example a per-user remote desktop) is not a system service and needs a separate design.
+
+### Updates and existing installs
+
+From the newer trusted checkout:
+
+```sh
+cargo install --path . --locked
+arise update
+```
+
+`arise update` replaces the root-owned executable and restarts a running service or one
+waiting for an automatic restart. Other transitional states are rejected; retry after they
+settle.
+It preserves boot settings, the system unit, config, token, and sudoers files. It also works
+with complete installs made by the previous installer using the shipped unit. Customized
+units, drop-ins, unsafe ownership, or a partial installation cause it to stop. For settings
+migration, seed the two local files
+from the installed config and credential through your administrator, retaining their IDs,
+actions and restrictive local permissions. Existing `/etc/sudoers.d/arise` grants are left
+under administrator control; review and migrate them before using `apply --recovery`.
+
+### Failed deployment and retry
+
+- **First setup:** After a failed deployment with successful rollback, rerun `arise`. It
+  reuses the saved pairing. If an older setup left an incomplete `~/.arise`, back it up by
+  renaming the directory to an unused private location, then rerun setup. If setup was killed
+  before publication, an unpublished `~/.arise-setup.*` directory may contain a token; remove
+  it only after confirming the associated setup is no longer running.
+- **Update or apply:** A reported deployment failure restores the previous installed files
+  and, if a restart was attempted, tries to bring back the previously running service with
+  those files, including if it was waiting for an automatic restart. Fix the issue and rerun
+  the command. If the service remains stopped, inspect
+  `journalctl -u arise.service`. Once ready to start it, run `arise update --restart`;
+  ordinary `arise update` and `arise apply` leave a stopped service stopped.
+- **Interrupted or incomplete rollback:** A power loss, forced kill, or failed rollback can
+  leave root-owned `.arise-deploy.*` staging directories. An administrator should inspect
+  the journal, service (`systemctl status arise.service`), and the paths reported by the CLI.
+  For a failed fresh install, verify the files and account belong to that attempt before
+  stopping/disabling the unit, backing up and retiring the partial system artifacts below,
+  and rerunning `arise`. For an interrupted update or apply, stop the service before manually
+  restoring `previous` (executable or grants) and `previous-config` / `previous-token` from
+  their respective staging directories. Preserve their owners and modes, validate the full
+  policy with `visudo -c`, and start the service only after the installed state is coherent.
+  Staged credentials are private; keep backups protected as well.
 
 ## Operations
 
 - **Logs:** run `journalctl -u arise.service -f`. Entries are structured (action, authorized IDs, update ID, outcome). They never contain the token, confirmation codes, chat text, raw HTTP errors or subprocess output.
 - **Token rotation:**
   - In @BotFather, use `/revoke` (or `/token`).
-  - Write the new token into `/etc/arise/telegram_bot_token`.
-  - Run `sudo systemctl restart arise.service`.
+  - Edit `~/.arise/telegram_bot_token` in place with a local editor; keep mode 0600.
+  - Run `arise apply`. If the token is for a different bot, open its private chat again before sending commands.
 - **Foreground development:** run `arised --config ./arise.toml --token-file ./token`, with the token file at mode 0600.
 
 ### Troubleshooting
@@ -104,14 +142,14 @@ A service in a user session (for example a per-user remote desktop) is not a sys
 | `Telegram rejected the bot token` and the daemon exits | Wrong or revoked token; rotate it |
 | `telegram conflict` warnings | A webhook is set on this bot, or another process polls the same token. Remove the other consumer; `arised` never changes webhook settings |
 | No reply at all | Check the IDs, the chat type (must be private), clock sync, outbound HTTPS, and `journalctl` |
-| `... failed` after a restart or reboot command | The sudoers grant is missing or doesn't match; re-run step 6 |
+| `... failed` after a restart or reboot command | Check that the selected recovery action matches the exact sudoers grant |
 | `timed out; it may have been accepted` | The command may still have taken effect. Check `/status` before retrying by hand |
 
 ### Rollback
 
 ```sh
 sudo systemctl disable --now arise.service
-sudo rm -f /etc/sudoers.d/arise /etc/systemd/system/arise.service /usr/local/bin/arised
+sudo rm -f /etc/sudoers.d/arise-cli /etc/systemd/system/arise.service /usr/local/bin/arised
 sudo rm -rf /etc/arise && sudo systemctl daemon-reload && sudo userdel arise
 ```
 
@@ -136,4 +174,5 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked --release
 systemd-analyze verify packaging/arise.service    # needs the binary installed at /usr/local/bin/arised
+python3 tests/deploy.py                         # temporary paths and fake service/privilege commands
 ```
