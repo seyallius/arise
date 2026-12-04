@@ -39,7 +39,7 @@ If Cargo reports an existing `arise` executable, see [upgrading from a local bui
 
 ## Change settings
 
-Edit `~/.arise/arise.toml` using the [sample config](packaging/arise.toml.sample), then run `~/.cargo/bin/arise apply`. To enable recovery, set `service_unit` to an installed system service and/or set `reboot_enabled = true`, then run `~/.cargo/bin/arise apply --recovery`.
+Edit `~/.arise/arise.toml` using the [sample config](packaging/arise.toml.sample), then run `~/.cargo/bin/arise apply`. To enable recovery actions, set `service_unit` for `/restart_service`, `reboot_enabled = true` for confirmed reboots, or `lock_user` to your Linux desktop account for `/lock`, then run `~/.cargo/bin/arise apply --recovery`. `/lock` requests a lock only when that account has a unique active local graphical session. Remove `lock_user` and apply with `--recovery` to revoke the grant.
 
 See the [operator guide](OPERATIONS.md) for permissions, token rotation, legacy installs, and rollback. If the bot doesn’t reply, start with [troubleshooting](OPERATIONS.md#troubleshooting).
 

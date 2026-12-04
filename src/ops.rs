@@ -7,6 +7,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 pub const SUDO: &str = "/usr/bin/sudo";
 pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
+pub const LOCK_HELPER: &str = "--lock-session";
 const PROC_UPTIME: &str = "/proc/uptime";
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,6 +29,12 @@ pub fn restart_argv(unit: &ServiceUnit) -> Vec<String> {
 
 pub fn reboot_argv() -> Vec<String> {
     [SUDO, "-n", "--", SYSTEMCTL, "reboot"]
+        .map(String::from)
+        .to_vec()
+}
+
+pub fn lock_argv() -> Vec<String> {
+    [SUDO, "-n", "--", "/usr/local/bin/arise", LOCK_HELPER]
         .map(String::from)
         .to_vec()
 }

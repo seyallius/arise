@@ -8,6 +8,7 @@ mod config;
 mod dispatch;
 #[cfg(test)]
 mod fakes;
+mod lock;
 mod ops;
 mod telegram;
 
@@ -48,6 +49,7 @@ pub async fn cli_main() -> ExitCode {
     let result = match command.as_deref() {
         Some("daemon") => return daemon_entry(args).await,
         Some("--check-apply") => cli::check_apply(args),
+        Some(ops::LOCK_HELPER) if args.next().is_none() => lock::run().await,
         _ => cli::run(command.as_deref(), args).await,
     };
     match result {

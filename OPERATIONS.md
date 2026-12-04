@@ -31,6 +31,7 @@ with `cargo install --list` (using the same install root). Then replace it using
 | `/status` | Host label, daemon version and uptime, OS uptime, boot time, and the configured service state |
 | `/uptime` | OS uptime from `/proc/uptime` |
 | `/restart_service` (or `/restart-service`) | Restart the one configured system service |
+| `/lock` | Ask logind to lock the configured account's unique active local graphical session |
 | `/restart` | Request a reboot. The reply contains a one-time `/confirm CODE` that expires after `confirmation_ttl_secs` |
 | `/confirm CODE` | Confirm the pending reboot |
 | `/cancel` | Cancel the pending reboot |
@@ -85,10 +86,19 @@ and recovery grants.
 For `arise apply --recovery`, the CLI validates the full sudoers policy, confirms it includes
 the managed file, and compares the daemon account's effective `sudo -l` permissions to the selected exact commands without
 executing them. If this check is unavailable or finds additional grants, apply fails. Use
-the same command after removing `service_unit` or setting `reboot_enabled = false` to revoke
+the same command after removing `service_unit` or `lock_user`, or setting `reboot_enabled = false`, to revoke
 the corresponding grant. Disable recovery before changing the paired user or chat.
 
 A service in a user session (for example a per-user remote desktop) is not a system service and needs a separate design.
+
+Set `lock_user = "desktop-user"` to the actual desktop login name, then apply with `--recovery`.
+The name must be 1–32 characters, starting with a lowercase ASCII letter or underscore and
+containing only lowercase ASCII letters, digits, underscores and hyphens. `root` and `arise` are
+excluded. The only lock grant is `/usr/local/bin/arise --lock-session`, with no additional
+arguments. The root helper reads the installed `/etc/arise/arise.toml` and uses `/usr/bin/loginctl`.
+`/lock` takes no arguments and does not require confirmation. If the account does not have
+exactly one active local X11 or Wayland user session on a seat, the helper fails. A successful
+reply means logind accepted the request; the desktop must support and honor the lock signal.
 
 ## Update behavior and legacy installs
 
@@ -194,6 +204,7 @@ Check each of these:
 - [ ] `/status` and `/uptime` answer from the authorized account. Messages from another account or a group get no reply.
 - [ ] Block outbound traffic to Telegram (for example with a firewall rule) and check that the logs show retries. Restore it, and `/status` answers again.
 - [ ] `/restart_service` restarts the configured unit.
+- [ ] With `/lock` enabled and the configured account at the local desktop, verify that `/lock` locks that session; with the account logged out, verify that the request fails.
 - [ ] `/restart`, then `/confirm CODE`, reboots the host. `/status` afterwards shows a new boot time.
 
 Live deployment and any real reboot are for an authorized operator. Automated tests use fakes and never restart or reboot anything.

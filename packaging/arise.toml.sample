@@ -12,6 +12,10 @@ allowed_chat_id = 123456789
 # Omit to disable service restarts.
 # service_unit = "xrdp.service"
 
+# Optional: the Linux account whose active local graphical session /lock may lock.
+# Omit to disable desktop lock. Use arise apply --recovery to change this setting.
+# lock_user = "desktop-user"
+
 # Optional: allow /restart (full reboot, needs /confirm). Default false.
 reboot_enabled = false
 

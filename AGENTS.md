@@ -28,11 +28,11 @@ Use focused modules with simple seams so tests can run on fakes:
 
 ## Hard rules
 
-- **Tests, CI and agents never run a real restart or reboot.** Privileged commands are asserted as exact argv through a fake.
+- **Tests, CI and agents never run a real desktop lock, restart or reboot.** Privileged commands are asserted as exact argv through a fake.
 - Authorize incoming messages before parsing or replying. Sender ID and chat ID must both match exactly (i64), and the chat must be private. Silently drop anything that isn't an original text message. Send the one best-effort startup notice only to the configured chat, after drain and before polling.
 - Chat text never reaches a shell and never selects an executable, unit or argument. Mutations use fixed absolute paths:
-  `/usr/bin/sudo -n -- /usr/bin/systemctl restart -- <unit.service>` and `/usr/bin/sudo -n -- /usr/bin/systemctl reboot`.
-- Never auto-retry a mutation. Consume the confirmation before any side effect.
+  `/usr/bin/sudo -n -- /usr/bin/systemctl restart -- <unit.service>`, `/usr/bin/sudo -n -- /usr/bin/systemctl reboot`, and `/usr/bin/sudo -n -- /usr/local/bin/arise --lock-session`. The lock helper reads only the installed trusted config and uses `/usr/bin/loginctl` to lock one explicitly selected active local graphical session.
+- Never auto-retry a mutation. Consume the reboot confirmation before any reboot side effect.
 - Keep these out of logs and replies: tokens, token-bearing URLs, confirmation codes, chat text, raw HTTP errors, and subprocess output.
 - Don't add inbound listeners, webhooks, databases, Docker, or a shell command. Don't add anything the spec marks "outside v1".
 - Use placeholders for machine-specific values. Never touch GitHub settings or remote branches.

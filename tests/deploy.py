@@ -16,10 +16,15 @@ CONFIG = b"host_label='test'\nallowed_user_id=1\nallowed_chat_id=1\n"
 RECOVERY = CONFIG + b"reboot_enabled=true\n"
 TOKEN = b"1234:fixture"
 GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n"
+LOCK = CONFIG + b"lock_user='desktop'\n"
+LOCK_GRANT = b"arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session\n"
 DAEMON = b"""#!/bin/sh
 [ "$1" = --check-apply ] || exit 99
 if [ "${4:-}" = --recovery ] && grep -q '^reboot_enabled=true$' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot'
+fi
+if [ "${4:-}" = --recovery ] && grep -q '^lock_user=' "$3"; then
+    echo 'arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session'
 fi
 """
 
@@ -311,6 +316,19 @@ class DeployTest(unittest.TestCase):
         self.deploy("recovery", CONFIG, b"5678:new")
         self.assertEqual(self.grants.read_bytes(), b"")
         self.assertEqual(self.token.read_bytes(), b"5678:new")
+
+    def test_lock_grant_is_installed_restored_on_rollback_and_revoked(self):
+        self.setup_service()
+        self.deploy("recovery", LOCK, TOKEN)
+        self.assertEqual(self.config.read_bytes(), LOCK)
+        self.assertEqual(self.grants.read_bytes(), LOCK_GRANT)
+        (self.base / "fail-restart").touch()
+        self.deploy("recovery", CONFIG, TOKEN, success=False)
+        self.assertEqual(self.config.read_bytes(), LOCK)
+        self.assertEqual(self.grants.read_bytes(), LOCK_GRANT)
+        self.deploy("recovery", CONFIG, TOKEN)
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.grants.read_bytes(), b"")
 
     def test_requires_loaded_exact_sudo_policy_and_restores_partial_apply(self):
         self.setup_service()

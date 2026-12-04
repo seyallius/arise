@@ -25,6 +25,7 @@ pub enum Command {
     Status,
     Uptime,
     RestartService,
+    Lock,
     Restart,
     Confirm(String),
     Cancel,
@@ -57,6 +58,7 @@ pub fn parse(text: &str, bot_username: &str) -> Parsed {
         "/status" => (Command::Status, "/status"),
         "/uptime" => (Command::Uptime, "/uptime"),
         "/restart_service" | "/restart-service" => (Command::RestartService, "/restart_service"),
+        "/lock" => (Command::Lock, "/lock"),
         "/restart" => (Command::Restart, "/restart"),
         "/cancel" => (Command::Cancel, "/cancel"),
         "/confirm" => {
@@ -169,6 +171,7 @@ impl<O: HostOps> Dispatcher<O> {
                 self.send(t, "uptime", update_id, "ok", &text).await;
             }
             Command::RestartService => self.restart_service(t, update_id).await,
+            Command::Lock => self.lock(t, update_id).await,
             Command::Restart => self.request_reboot(t, update_id).await,
             Command::Confirm(code) => self.confirm(t, update_id, &code).await,
             Command::Cancel => {
@@ -192,10 +195,15 @@ impl<O: HostOps> Dispatcher<O> {
         } else {
             "disabled (not enabled)"
         };
+        let lock = if self.config.lock_user.is_some() {
+            "request a lock of the configured desktop"
+        } else {
+            "disabled (not configured)"
+        };
         format!(
             "Hi! arise is watching over {}.\n(＾▽＾)\n\n\
              /status - host and daemon status\n/uptime - OS uptime\n\
-             /restart_service - {service}\n/restart - {reboot}\n\
+             /restart_service - {service}\n/lock - {lock}\n/restart - {reboot}\n\
              /confirm CODE - confirm a pending reboot\n/cancel - cancel a pending reboot\n/help - show this list\n\n\
              Ready when you are.",
             self.config.host_label
@@ -231,7 +239,29 @@ impl<O: HostOps> Dispatcher<O> {
                 .unwrap_or_else(|_| "unavailable".into());
             lines.push(format!("Service {}: {state}", unit.as_str()));
         }
+        let lock = if self.config.lock_user.is_some() {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        lines.push(format!("Desktop lock: {lock}"));
         lines.join("\n")
+    }
+
+    async fn lock<T: Transport>(&self, t: &T, update_id: i64) {
+        let (outcome, text) = if self.config.lock_user.is_none() {
+            ("disabled", "Desktop lock is disabled on this host.")
+        } else {
+            match self.ops.run_mutation(&ops::lock_argv()).await {
+                Ok(()) => ("requested", "Desktop lock requested."),
+                Err(OpError::TimedOut) => (
+                    "timeout",
+                    "Desktop lock timed out; it may still have been requested.",
+                ),
+                Err(_) => ("failed", "Could not request desktop lock."),
+            }
+        };
+        self.send(t, "lock", update_id, outcome, text).await;
     }
 
     async fn restart_service<T: Transport>(&mut self, t: &T, update_id: i64) {
@@ -677,6 +707,48 @@ mod tests {
             "There’s no active reboot request."
         );
         assert!(d.ops.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lock_requires_fresh_authorized_text_and_uses_fixed_argv() {
+        let t = FakeTelegram::default();
+        let mut d = dispatcher("");
+        assert!(say(&mut d, &t, "/lock").await.contains("disabled"));
+        assert!(d.ops.mutations().is_empty());
+
+        let mut d = dispatcher("lock_user = 'desktop'");
+        assert!(say(&mut d, &t, "/status")
+            .await
+            .contains("Desktop lock: enabled"));
+        for patch in [
+            json!({"date": NOW - 121}),
+            json!({"from": {"id": USER + 1, "is_bot": false}}),
+            json!({"chat": {"id": CHAT + 1, "type": "private"}}),
+        ] {
+            let before = t.sent();
+            d.handle(&t, &update(1, message("/lock", patch)), NOW).await;
+            assert_eq!(t.sent(), before);
+        }
+        assert!(say(&mut d, &t, "/lock someone").await.contains("/lock"));
+        assert!(say(&mut d, &t, "/lock@another_bot").await.is_empty());
+        assert!(d.ops.mutations().is_empty());
+        assert_eq!(
+            say(&mut d, &t, "/lock@Arise_Bot").await,
+            "Desktop lock requested."
+        );
+        d.ops.mutation_result = Err(OpError::Failed);
+        assert_eq!(
+            say(&mut d, &t, "/lock").await,
+            "Could not request desktop lock."
+        );
+        let argv = [
+            "/usr/bin/sudo",
+            "-n",
+            "--",
+            "/usr/local/bin/arise",
+            "--lock-session",
+        ];
+        assert_eq!(d.ops.mutations(), [argv, argv]);
     }
 
     #[tokio::test]

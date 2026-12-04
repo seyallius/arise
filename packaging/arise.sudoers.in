@@ -9,3 +9,6 @@ arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- @SERVICE_UNIT@
 
 # reboot_enabled = true: /restart + /confirm
 arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
+
+# lock_user set: /lock
+arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session

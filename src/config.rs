@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::{ops::RangeInclusive, path::Path, time::Duration};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arise/arise.toml";
+pub const MAX_CONFIG: u64 = 65_536;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_UNIT_LEN: usize = 255;
 const TTL_RANGE_SECS: RangeInclusive<u64> = 15..=120;
@@ -44,6 +45,7 @@ pub struct Config {
     pub allowed_user_id: i64,
     pub allowed_chat_id: i64,
     pub service_unit: Option<ServiceUnit>,
+    pub lock_user: Option<String>,
     pub reboot_enabled: bool,
     pub confirmation_ttl: Duration,
 }
@@ -70,11 +72,22 @@ impl Config {
             .as_deref()
             .map(ServiceUnit::parse)
             .transpose()?;
+        if raw.lock_user.as_deref().is_some_and(|name| {
+            name.len() > 32
+                || !name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+                || matches!(name, "root" | "arise")
+        }) {
+            return Err("lock_user must be a literal non-root desktop account (lowercase letters, digits, _ or -; starts with a letter or _)".into());
+        }
         Ok(Self {
             host_label: raw.host_label,
             allowed_user_id: raw.allowed_user_id,
             allowed_chat_id: raw.allowed_chat_id,
             service_unit,
+            lock_user: raw.lock_user,
             reboot_enabled: raw.reboot_enabled,
             confirmation_ttl: Duration::from_secs(raw.confirmation_ttl_secs),
         })
@@ -88,6 +101,7 @@ struct RawConfig {
     allowed_user_id: i64,
     allowed_chat_id: i64,
     service_unit: Option<String>,
+    lock_user: Option<String>,
     #[serde(default)]
     reboot_enabled: bool,
     #[serde(default = "default_ttl_secs")]
@@ -126,11 +140,12 @@ mod tests {
         assert_eq!(c.confirmation_ttl, Duration::from_secs(60));
 
         let c = Config::parse(&format!(
-            "{BASE}service_unit = \"xrdp.service\"\nreboot_enabled = true\nconfirmation_ttl_secs = 15"
+            "{BASE}service_unit = \"xrdp.service\"\nlock_user = \"desktop-01\"\nreboot_enabled = true\nconfirmation_ttl_secs = 15"
         ))
         .unwrap();
         assert_eq!(c.service_unit.unwrap().as_str(), "xrdp.service");
         assert!(c.reboot_enabled);
+        assert_eq!(c.lock_user.as_deref(), Some("desktop-01"));
     }
 
     #[test]
@@ -141,6 +156,14 @@ mod tests {
             format!("{BASE}confirmation_ttl_secs = 14"),
             format!("{BASE}confirmation_ttl_secs = 121"),
             format!("{BASE}reboot_enabled = \"yes\""),
+            format!("{BASE}lock_user = 1000"),
+            format!("{BASE}lock_user = 'root'"),
+            format!("{BASE}lock_user = 'arise'"),
+            format!("{BASE}lock_user = ''"),
+            format!("{BASE}lock_user = '1000'"),
+            format!("{BASE}lock_user = '--all'"),
+            format!("{BASE}lock_user = 'local user'"),
+            format!("{BASE}lock_user = '{}'", "a".repeat(33)),
             BASE.replace("42\nallowed_chat", "\"42\"\nallowed_chat"),
             BASE.replace("lab-01", "two\\nlines"),
             BASE.replace("lab-01", ""),

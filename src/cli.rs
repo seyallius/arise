@@ -1,7 +1,7 @@
 //! Interactive setup and explicit deployment from an unprivileged operator account.
 
 use crate::{
-    config::{validate_label, Config},
+    config::{validate_label, Config, MAX_CONFIG},
     telegram::{ApiError, BotToken, HttpTransport, Transport, Update},
     unix_now,
 };
@@ -28,7 +28,6 @@ const USAGE: &str = "Usage: arise [setup | enable | update [--restart] | apply [
 const TOKEN_FILE: &str = "telegram_bot_token";
 const CONFIG_FILE: &str = "arise.toml";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_CONFIG: u64 = 65_536;
 const MAX_TOKEN: u64 = 1_024;
 const MAX_SNAPSHOT: u64 = 4 * 1024 * 1024;
 const SNAPSHOT_FILE: &str = "arise.log";
@@ -97,7 +96,7 @@ pub async fn run(
         let config = local_file(&dir.join(CONFIG_FILE), uid, MAX_CONFIG)?;
         let token = local_file(&dir.join(TOKEN_FILE), uid, MAX_TOKEN)?;
         let parsed = Config::parse(&config).map_err(|_| "invalid ~/.arise/arise.toml")?;
-        if mode == "setup" && (parsed.reboot_enabled || parsed.service_unit.is_some()) {
+        if mode == "setup" && recovery_enabled(&parsed) {
             return Err("first setup requires recovery actions to be disabled".into());
         }
         BotToken::new(&token)?;
@@ -532,7 +531,8 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
     }
     if !recovery
         && (current.service_unit != next.service_unit
-            || current.reboot_enabled != next.reboot_enabled)
+            || current.reboot_enabled != next.reboot_enabled
+            || current.lock_user != next.lock_user)
     {
         return Err("changing recovery actions requires `arise apply --recovery`".into());
     }
@@ -558,12 +558,13 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
 }
 
 fn same_recovery_chat(current: &Config, next: &Config) -> bool {
-    (!current.reboot_enabled
-        && current.service_unit.is_none()
-        && !next.reboot_enabled
-        && next.service_unit.is_none())
+    (!recovery_enabled(current) && !recovery_enabled(next))
         || (current.allowed_user_id, current.allowed_chat_id)
             == (next.allowed_user_id, next.allowed_chat_id)
+}
+
+fn recovery_enabled(config: &Config) -> bool {
+    config.reboot_enabled || config.service_unit.is_some() || config.lock_user.is_some()
 }
 
 fn recovery_grants(config: &Config) -> String {
@@ -578,6 +579,9 @@ fn recovery_grants(config: &Config) -> String {
     }
     if config.reboot_enabled {
         append(crate::ops::reboot_argv());
+    }
+    if config.lock_user.is_some() {
+        append(crate::ops::lock_argv());
     }
     grants
 }
@@ -723,6 +727,43 @@ mod tests {
             recovery_grants(&config),
             format!("{restart}arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n")
         );
+    }
+
+    #[test]
+    fn lock_changes_require_recovery_apply_and_preserve_the_pairing() {
+        let suffix: u64 = OsRng.gen();
+        let dir = env::temp_dir().join(format!("arise-check-apply.{suffix}"));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let current = dir.join("current");
+        let next = dir.join("next");
+        let base = "host_label = 'lab'\nallowed_user_id = 1\nallowed_chat_id = 1\n";
+        let lock = format!("{base}lock_user = 'desktop'\n");
+        fs::write(&current, base).unwrap();
+        fs::write(&next, &lock).unwrap();
+        let check = |recovery: bool| {
+            check_apply(
+                [current.display().to_string(), next.display().to_string()]
+                    .into_iter()
+                    .chain(recovery.then(|| "--recovery".to_owned())),
+            )
+        };
+        assert!(check(false).unwrap_err().contains("apply --recovery"));
+        assert!(check(true).is_ok());
+        assert_eq!(
+            recovery_grants(&Config::parse(&lock).unwrap()),
+            "arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session\n"
+        );
+        fs::write(&current, lock).unwrap();
+        fs::write(
+            &next,
+            base.replace("allowed_user_id = 1", "allowed_user_id = 2"),
+        )
+        .unwrap();
+        assert!(check(true).unwrap_err().contains("paired user or chat"));
+        fs::write(&next, base).unwrap();
+        assert!(check(false).unwrap_err().contains("apply --recovery"));
+        assert!(check(true).is_ok());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
