@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "Usage: arise [setup | update [--restart] | apply [--recovery] | daemon [--config PATH] [--token-file PATH] | --help]";
+const USAGE: &str = "Usage: arise [setup | enable | update [--restart] | apply [--recovery] | daemon [--config PATH] [--token-file PATH] | --help]";
 const TOKEN_FILE: &str = "telegram_bot_token";
 const CONFIG_FILE: &str = "arise.toml";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
@@ -36,19 +36,20 @@ pub async fn run(
 ) -> Result<(), String> {
     let mode = match (command, args.next().as_deref(), args.next()) {
         (None | Some("setup"), None, None) => "setup",
+        (Some("enable"), None, None) => "enable",
         (Some("update"), None, None) => "update",
         (Some("update"), Some("--restart"), None) => "update-restart",
         (Some("apply"), None, None) => "apply",
         (Some("apply"), Some("--recovery"), None) => "recovery",
         (Some("--help" | "-h"), None, None) => {
-            println!("{USAGE}\n  setup             Pair a private Telegram chat and install the boot service\n  update            Deploy this executable, preserving system settings\n  update --restart  Also start the service if it is stopped\n  apply             Deploy ~/.arise settings without changing recovery permissions\n  apply --recovery  Explicitly replace the CLI-managed recovery permissions\n  daemon            Run the recovery daemon in the foreground");
+            println!("{USAGE}\n  setup             Pair a private Telegram chat and install the boot service\n  enable            Enable the installed system service at boot and start it now\n  update            Deploy this executable, preserving system settings\n  update --restart  Also start the service if it is stopped\n  apply             Deploy ~/.arise settings without changing recovery permissions\n  apply --recovery  Explicitly replace the CLI-managed recovery permissions\n  daemon            Run the recovery daemon in the foreground");
             return Ok(());
         }
         _ => return Err(USAGE.into()),
     };
 
     let uid = operator_uid()?;
-    let (config, token) = if matches!(mode, "update" | "update-restart") {
+    let (config, token) = if matches!(mode, "enable" | "update" | "update-restart") {
         (String::new(), String::new())
     } else {
         let home = env::var_os("HOME")
@@ -93,7 +94,7 @@ pub async fn run(
 
     deploy(mode, &config, &token)?;
     match mode {
-        "setup" => println!("arise is enabled at boot and started. Send /status in your paired chat once startup completes."),
+        "setup" | "enable" => println!("arise is enabled at boot and running. Send /status in your paired chat once startup completes."),
         "update" | "update-restart" => println!("arise was updated."),
         _ => println!("arise settings were applied."),
     }

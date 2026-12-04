@@ -173,7 +173,8 @@ sudo rm -rf /etc/arise && sudo systemctl daemon-reload && sudo userdel arise
 
 Check each of these:
 
-- [ ] The service is active after a reboot, without anyone logging in.
+- [ ] With an existing managed installation, `arise enable` starts the service and enables it at boot.
+- [ ] The service is active after a reboot, without anyone logging in, and sends a host-labeled ready message after startup drain.
 - [ ] It still answers after you log out of the desktop and with your VPN disconnected.
 - [ ] `/status` and `/uptime` answer from the authorized account. Messages from another account or a group get no reply.
 - [ ] Block outbound traffic to Telegram (for example with a firewall rule) and check that the logs show retries. Restore it, and `/status` answers again.

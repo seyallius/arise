@@ -62,6 +62,8 @@ class DeployTest(unittest.TestCase):
                     if [ -f "$unit" ]; then echo "$unit"; fi;;
                 'show --property=DropInPaths --value arise.service')
                     if [ -f "$BASE/drop-in" ]; then echo "$BASE/drop-in"; fi;;
+                'show --property=NeedDaemonReload --value arise.service')
+                    if [ -f "$BASE/needs-reload" ]; then echo yes; else echo no; fi;;
                 'daemon-reload')
                     if [ -f "$BASE/fail-reload" ]; then
                         rm "$BASE/fail-reload"; exit 1
@@ -73,6 +75,7 @@ class DeployTest(unittest.TestCase):
                         rm -f "$BASE/loaded-unit"
                     fi;;
                 'enable --now arise.service')
+                    echo enable >>"$BASE/enables"
                     touch "$BASE/enabled" "$BASE/active"
                     if [ -f "$BASE/fail-enable" ]; then
                         rm "$BASE/fail-enable"; exit 1
@@ -177,6 +180,28 @@ class DeployTest(unittest.TestCase):
 
     def setup_service(self, success=True):
         return self.deploy("setup", CONFIG, TOKEN, DAEMON, success=success)
+
+    def test_enable_requires_managed_install_and_starts_without_redeploying(self):
+        self.assertIn("arise setup", self.deploy("enable", success=False))
+        self.setup_service()
+        (self.base / "enabled").unlink()
+        (self.base / "active").unlink()
+        (self.base / "drop-in").touch()
+        self.assertIn("drop-in", self.deploy("enable", success=False))
+        (self.base / "drop-in").unlink()
+        (self.base / "needs-reload").touch()
+        self.assertIn("needs reloading", self.deploy("enable", success=False))
+        (self.base / "needs-reload").unlink()
+        self.assertEqual((self.base / "enables").read_text(), "enable\n")
+        self.deploy("enable")
+        self.assertEqual((self.base / "enables").read_text(), "enable\nenable\n")
+        self.assertTrue((self.base / "enabled").exists())
+        self.assertTrue((self.base / "active").exists())
+        self.assertFalse((self.base / "restarts").exists())
+        self.assertEqual(self.unit.read_text(), UNIT)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
 
     def test_setup_rolls_back_partial_files_and_enable_then_can_retry(self):
         (self.base / "fail-move").write_text("usr/local/bin/arise")

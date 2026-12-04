@@ -21,7 +21,7 @@ use std::{
 };
 use telegram::{Backoff, BotToken, Cursor, HttpTransport, InvalidToken, Transport};
 use tokio::signal::unix::{signal, SignalKind};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 const CREDENTIAL_NAME: &str = "telegram_bot_token";
 const USAGE: &str = "usage: arise daemon [--config PATH] [--token-file PATH]";
@@ -79,7 +79,7 @@ async fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     }
 }
 
-/// Resolves the bot name, drains the stale queue, then polls and dispatches serially.
+/// Resolves the bot name, drains the stale queue, announces readiness, then polls.
 async fn serve<T: Transport, O: HostOps>(
     config: Config,
     transport: T,
@@ -93,6 +93,14 @@ async fn serve<T: Transport, O: HostOps>(
     let dropped = telegram::drain(&transport, &mut cursor, &mut backoff)
         .await
         .map_err(invalid_token)?;
+    let ready = format!("{}: arise is ready.", config.host_label);
+    if transport
+        .send_message(config.allowed_chat_id, &ready)
+        .await
+        .is_err()
+    {
+        warn!(host = %config.host_label, "could not send startup notification");
+    }
     info!(dropped, host = %config.host_label, "startup drain complete; polling");
     let mut dispatcher = Dispatcher::new(config, username, ops);
     loop {
@@ -157,6 +165,76 @@ fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{fakes::FakeOps, telegram::ApiError};
+    use std::cell::Cell;
+
+    struct StartupTelegram {
+        step: Cell<u8>,
+        fail_send: bool,
+        fail_drain: bool,
+    }
+
+    impl Transport for &StartupTelegram {
+        async fn get_me(&self) -> Result<String, ApiError> {
+            assert_eq!(self.step.replace(1), 0);
+            Ok("arise_bot".into())
+        }
+
+        async fn get_updates(
+            &self,
+            offset: Option<i64>,
+            timeout_secs: u64,
+        ) -> Result<Vec<telegram::Update>, ApiError> {
+            assert_eq!(offset, None);
+            match self.step.get() {
+                1 => {
+                    assert_eq!(timeout_secs, 0);
+                    self.step.set(2);
+                    if self.fail_drain {
+                        Err(ApiError::Unauthorized)
+                    } else {
+                        Ok(Vec::new())
+                    }
+                }
+                3 => {
+                    assert!(timeout_secs > 0);
+                    self.step.set(4);
+                    Err(ApiError::Unauthorized)
+                }
+                step => panic!("unexpected fetch at startup step {step}"),
+            }
+        }
+
+        async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), ApiError> {
+            assert_eq!(self.step.replace(3), 2);
+            assert_eq!(chat_id, 8_000_000_002);
+            assert_eq!(text, "lab-01: arise is ready.");
+            if self.fail_send {
+                Err(ApiError::Transient("transport"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_notice_follows_drain_and_does_not_block_polling_on_failure() {
+        for (fail_drain, fail_send, last_step) in
+            [(false, false, 4), (false, true, 4), (true, false, 2)]
+        {
+            let config = Config::parse(
+                "host_label = 'lab-01'\nallowed_user_id = 1\nallowed_chat_id = 8000000002\n",
+            )
+            .unwrap();
+            let transport = StartupTelegram {
+                step: Cell::new(0),
+                fail_send,
+                fail_drain,
+            };
+            assert!(serve(config, &transport, FakeOps::default()).await.is_err());
+            assert_eq!(transport.step.get(), last_step);
+        }
+    }
 
     fn args(list: &[&str]) -> Result<Args, String> {
         Args::parse(list.iter().map(|s| s.to_string()))

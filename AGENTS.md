@@ -29,7 +29,7 @@ Use focused modules with simple seams so tests can run on fakes:
 ## Hard rules
 
 - **Tests, CI and agents never run a real restart or reboot.** Privileged commands are asserted as exact argv through a fake.
-- Authorize before parsing or replying. Sender ID and chat ID must both match exactly (i64), and the chat must be private. Silently drop anything that isn't an original text message.
+- Authorize incoming messages before parsing or replying. Sender ID and chat ID must both match exactly (i64), and the chat must be private. Silently drop anything that isn't an original text message. Send the one best-effort startup notice only to the configured chat, after drain and before polling.
 - Chat text never reaches a shell and never selects an executable, unit or argument. Mutations use fixed absolute paths:
   `/usr/bin/sudo -n -- /usr/bin/systemctl restart -- <unit.service>` and `/usr/bin/sudo -n -- /usr/bin/systemctl reboot`.
 - Never auto-retry a mutation. Consume the confirmation before any side effect.

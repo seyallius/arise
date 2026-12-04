@@ -4,7 +4,7 @@ Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled thro
 
 `arise.service` runs independently of desktop login. It needs outbound DNS and HTTPS to `api.telegram.org` and accepts commands from one authorized user in one private chat.
 
-**Just updated?** Send `/status` in the bot’s private chat to check the running version, then `/help` to see which actions are enabled. Resend anything you sent while the daemon was down or starting: it discards queued messages on startup.
+After discarding queued messages, each daemon start attempts to send a host-labeled ready message to the paired chat. If delivery fails, the daemon still polls. Resend anything you sent while the daemon was down or starting once it is ready. Send `/status` to check the running version and `/help` to see which actions are enabled.
 
 ## First setup
 
@@ -20,6 +20,10 @@ Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled thro
 4. Approve administrator sudo access when prompted to install, start, and enable `arise.service` at boot. Send `/status` and `/help`. Recovery actions start disabled.
 
 Releases target Linux x86_64; native Windows is unsupported. See [installation alternatives](OPERATIONS.md#installation-alternatives) for the prebuilt binary, source installs, and custom paths.
+
+## Enable at boot
+
+Setup enables and starts `arise.service`. To re-enable an existing managed installation and start it now, run `~/.cargo/bin/arise enable` as your regular user and approve the sudo prompt. The system service starts at boot before desktop login. For a new installation, run `~/.cargo/bin/arise setup` first.
 
 ## Update
 

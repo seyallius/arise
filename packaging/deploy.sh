@@ -179,15 +179,22 @@ done
 # Lock a trusted directory descriptor to serialize deployment without a writable lock path.
 exec 9</etc
 flock -x 9
-states=$(systemctl show --property=ActiveState --property=SubState arise.service) ||
-    fail "cannot read systemd service state"
-state=$(printf '%s\n' "$states" | sed -n 's/^ActiveState=//p')
-substate=$(printf '%s\n' "$states" | sed -n 's/^SubState=//p')
-case "$state:$substate" in
-    active:?*|inactive:?*|failed:?*) ;;
-    activating:auto-restart|activating:auto-restart-queued) state=auto-restart;;
-    *) fail "unexpected service state ($state/$substate)";;
-esac
+if [ "$mode" = enable ]; then
+    for path in "$unit" "$config" "$token"; do
+        exists "$path" ||
+            fail "arise is not fully installed; run arise setup for a new installation or see the README for partial setup recovery"
+    done
+else
+    states=$(systemctl show --property=ActiveState --property=SubState arise.service) ||
+        fail "cannot read systemd service state"
+    state=$(printf '%s\n' "$states" | sed -n 's/^ActiveState=//p')
+    substate=$(printf '%s\n' "$states" | sed -n 's/^SubState=//p')
+    case "$state:$substate" in
+        active:?*|inactive:?*|failed:?*) ;;
+        activating:auto-restart|activating:auto-restart-queued) state=auto-restart;;
+        *) fail "unexpected service state ($state/$substate)";;
+    esac
+fi
 
 migration=0
 case "$mode" in
@@ -203,7 +210,7 @@ case "$mode" in
         [ -z "$fragment" ] && [ -z "$drop_ins" ] ||
             fail "another systemd unit or drop-in already exists"
         ;;
-    update|update-restart|apply|recovery)
+    enable|update|update-restart|apply|recovery)
         check_account
         [ -d /etc/arise ] && trusted /etc/arise || fail "unsafe or missing /etc/arise"
         for path in "$unit" "$config" "$token"; do
@@ -211,10 +218,16 @@ case "$mode" in
         done
         [ "$(stat -c '%a:%g' -- "$token")" = 600:0 ] || fail "unsafe credential permissions"
         if printf '%s' "$unit_contents" | cmp -s - "$unit"; then
-            regular "$binary" || fail "unsafe or missing system file: $binary"
+            if [ "$mode" = enable ]; then
+                regular "$binary" && [ -x "$binary" ] ||
+                    fail "missing or unsafe executable; run arise update to repair the installation"
+            else
+                regular "$binary" || fail "unsafe or missing system file: $binary"
+            fi
         elif printf '%s' "$5" | cmp -s - "$unit"; then
             case "$mode" in
                 update|update-restart) ;;
+                enable) fail "run arise update to migrate the legacy installation before enable";;
                 *) fail "run arise update to migrate the legacy installation before apply";;
             esac
             regular "$legacy_binary" && [ -x "$legacy_binary" ] ||
@@ -230,6 +243,13 @@ case "$mode" in
         ;;
     *) fail "invalid deployment mode";;
 esac
+
+if [ "$mode" = enable ]; then
+    reload=$(systemctl_value NeedDaemonReload) || exit 1
+    [ "$reload" = no ] || fail "systemd unit needs reloading; have an administrator review the installation"
+    start_service enable --now || fail "could not enable/start arise.service; inspect the journal"
+    exit 0
+fi
 
 if [ "$mode" = recovery ]; then
     [ -d /etc/sudoers.d ] && trusted /etc/sudoers.d || fail "unsafe sudoers directory"
