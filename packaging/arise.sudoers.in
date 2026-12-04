@@ -2,7 +2,7 @@
 # validate, then install:
 #   sed 's/@SERVICE_UNIT@/xrdp.service/' arise.sudoers.in > arise.sudoers
 #   visudo -cf arise.sudoers && install -o root -g root -m 0440 arise.sudoers /etc/sudoers.d/arise
-# Exact command matches only; no globs. Arguments must match what arised spawns.
+# Exact command matches only; no globs. Arguments must match what arise daemon spawns.
 
 # service_unit set: /restart_service
 arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- @SERVICE_UNIT@

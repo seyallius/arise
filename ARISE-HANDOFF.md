@@ -1,6 +1,6 @@
 # ARISE implementation handoff
 
-Implement the complete v1 in the existing `arise` repository. The Rust binary is `arised` and the systemd unit is `arise.service`. Inspect the checkout and follow its instructions. Initialize an application if empty. Preserve Git history and repo settings. Use fakes and placeholders for machine-specific values. Complete the implementation and checks in this task. Use the sequence below to develop incrementally.
+Implement the complete v1 in the existing `arise` repository. Cargo installs one executable, `arise`. The `arise.service` unit runs the root-owned `/usr/local/bin/arise daemon`; foreground options `--config` and `--token-file` belong to `arise daemon`. `arise update` migrates complete installations using the shipped legacy `arised` unit, preserving config, credentials, grants, boot enablement and the service's running or stopped state unless the operator requests `--restart`. Reject customized units and drop-ins. On a failed migration, restore the previous executable and unit pairing and reload systemd. Inspect the checkout and follow its instructions. Initialize an application if empty. Preserve Git history and repo settings. Use fakes and placeholders for machine-specific values. Complete the implementation and checks in this task. Use the sequence below to develop incrementally.
 
 > Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled through a private Telegram bot. Monitor, manage, and revive remote machines without requiring VPN access or inbound connections.
 

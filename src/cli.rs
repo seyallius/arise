@@ -23,24 +23,25 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "Usage: arise [setup | update [--restart] | apply [--recovery] | --help]";
+const USAGE: &str = "Usage: arise [setup | update [--restart] | apply [--recovery] | daemon [--config PATH] [--token-file PATH] | --help]";
 const TOKEN_FILE: &str = "telegram_bot_token";
 const CONFIG_FILE: &str = "arise.toml";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CONFIG: u64 = 65_536;
 const MAX_TOKEN: u64 = 1_024;
 
-pub async fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
-    let mode = args.next();
-    let mode = match (mode.as_deref(), args.next().as_deref(), args.next()) {
+pub async fn run(
+    command: Option<&str>,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(), String> {
+    let mode = match (command, args.next().as_deref(), args.next()) {
         (None | Some("setup"), None, None) => "setup",
         (Some("update"), None, None) => "update",
         (Some("update"), Some("--restart"), None) => "update-restart",
         (Some("apply"), None, None) => "apply",
         (Some("apply"), Some("--recovery"), None) => "recovery",
         (Some("--help" | "-h"), None, None) => {
-            println!("{USAGE}\n  setup             Pair a private Telegram chat and install the boot service\n  update            Deploy the Cargo-installed executable, preserving system settings\n  update --restart  Also start the service if it is stopped\n  apply             Deploy ~/.arise settings without changing recovery permissions\n  apply --recovery  Explicitly replace the CLI-managed recovery permissions");
+            println!("{USAGE}\n  setup             Pair a private Telegram chat and install the boot service\n  update            Deploy the Cargo-installed executable, preserving system settings\n  update --restart  Also start the service if it is stopped\n  apply             Deploy ~/.arise settings without changing recovery permissions\n  apply --recovery  Explicitly replace the CLI-managed recovery permissions\n  daemon            Run the recovery daemon in the foreground");
             return Ok(());
         }
         _ => return Err(USAGE.into()),
@@ -61,6 +62,7 @@ pub async fn run() -> Result<(), String> {
             if [
                 "/etc/arise",
                 "/etc/systemd/system/arise.service",
+                "/usr/local/bin/arise",
                 "/usr/local/bin/arised",
             ]
             .iter()
@@ -358,6 +360,7 @@ fn deploy(mode: &str, config: &str, token: &str) -> Result<(), String> {
             include_str!("../packaging/arise.service"),
             &pid,
             &fd,
+            include_str!("../packaging/arise.service.legacy"),
         ])
         .status()
         .map_err(|_| "cannot launch sudo for deployment")?;

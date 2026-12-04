@@ -8,7 +8,8 @@ mode=$1
 unit_contents=$2
 config=/etc/arise/arise.toml
 token=/etc/arise/telegram_bot_token
-binary=/usr/local/bin/arised
+binary=/usr/local/bin/arise
+legacy_binary=/usr/local/bin/arised
 unit=/etc/systemd/system/arise.service
 grants=/etc/sudoers.d/arise-cli
 legacy_grants=/etc/sudoers.d/arise
@@ -113,7 +114,21 @@ rollback() {
             if getent group arise >/dev/null; then groupdel arise || result=1; fi
         fi
     else
-        if [ "$binary_installed" = 1 ]; then
+        if [ "$migration" = 1 ]; then
+            if [ "$service_attempted" = 1 ] && [ "$unit_installed" = 1 ] &&
+                ! systemctl stop arise.service; then
+                echo "arise deployment: could not stop arise.service; retaining $binary" >&2
+                result=1
+            fi
+            if [ "$unit_installed" = 1 ]; then
+                mv -T -- "$unit_stage/previous" "$unit" || return 1
+                systemctl daemon-reload || return 1
+            fi
+            # A failed stop can leave a process or pending job using the new executable.
+            if [ "$binary_installed" = 1 ] && [ "$result" = 0 ]; then
+                rm -f -- "$binary" || result=1
+            fi
+        elif [ "$binary_installed" = 1 ]; then
             mv -T -- "$binary_stage/previous" "$binary" || result=1
         fi
         if [ "$grants_installed" = 1 ]; then
@@ -174,10 +189,11 @@ case "$state:$substate" in
     *) fail "unexpected service state ($state/$substate)";;
 esac
 
+migration=0
 case "$mode" in
     setup)
         [ "$state" != auto-restart ] || fail "existing service is retrying; use arise update for a complete installation"
-        for path in /etc/arise "$unit" "$binary" "$legacy_grants" "$grants"; do
+        for path in /etc/arise "$unit" "$binary" "$legacy_binary" "$legacy_grants" "$grants"; do
             if exists "$path"; then
                 fail "existing or partial installation; use arise update for a complete installation"
             fi
@@ -190,12 +206,26 @@ case "$mode" in
     update|update-restart|apply|recovery)
         check_account
         [ -d /etc/arise ] && trusted /etc/arise || fail "unsafe or missing /etc/arise"
-        for path in "$unit" "$binary" "$config" "$token"; do
+        for path in "$unit" "$config" "$token"; do
             regular "$path" || fail "unsafe or missing system file: $path"
         done
         [ "$(stat -c '%a:%g' -- "$token")" = 600:0 ] || fail "unsafe credential permissions"
-        printf '%s' "$unit_contents" | cmp -s - "$unit" ||
+        if printf '%s' "$unit_contents" | cmp -s - "$unit"; then
+            regular "$binary" || fail "unsafe or missing system file: $binary"
+        elif printf '%s' "$5" | cmp -s - "$unit"; then
+            case "$mode" in
+                update|update-restart) ;;
+                *) fail "run arise update to migrate the legacy installation before apply";;
+            esac
+            regular "$legacy_binary" && [ -x "$legacy_binary" ] ||
+                fail "unsafe or missing legacy executable: $legacy_binary"
+            if exists "$binary"; then
+                fail "migration destination already exists: $binary"
+            fi
+            migration=1
+        else
             fail "custom systemd unit; review and migrate it before using the CLI"
+        fi
         check_unit
         ;;
     *) fail "invalid deployment mode";;
@@ -254,18 +284,21 @@ fi
 
 if [ "$mode" = setup ] || [ "$mode" = update ] || [ "$mode" = update-restart ]; then
     binary_stage=$(mktemp -d /usr/local/bin/.arise-deploy.XXXXXXXX)
-    receive "$binary_stage/arised" "$binary_size"
-    [ -s "$binary_stage/arised" ] || fail "executable is empty"
-    chmod 0755 "$binary_stage/arised"
+    receive "$binary_stage/arise" "$binary_size"
+    [ -s "$binary_stage/arise" ] || fail "executable is empty"
+    chmod 0755 "$binary_stage/arise"
+fi
+
+if [ "$mode" = setup ] || [ "$migration" = 1 ]; then
+    unit_stage=$(mktemp -d /etc/systemd/system/.arise-deploy.XXXXXXXX)
+    printf '%s' "$unit_contents" >"$unit_stage/arise.service"
+    chmod 0644 "$unit_stage/arise.service"
 fi
 
 if [ "$mode" = setup ]; then
     if getent passwd arise >/dev/null || getent group arise >/dev/null; then
         fail "arise account/group already exists; have an administrator review the prior installation"
     fi
-    unit_stage=$(mktemp -d /etc/systemd/system/.arise-deploy.XXXXXXXX)
-    printf '%s' "$unit_contents" >"$unit_stage/arise.service"
-    chmod 0644 "$unit_stage/arise.service"
     account_attempted=1
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin arise ||
         fail "could not create dedicated service account"
@@ -275,7 +308,7 @@ if [ "$mode" = setup ]; then
     settings_installed=1
     mv -T -- "$settings_stage" /etc/arise
     binary_installed=1
-    mv -T -- "$binary_stage/arised" "$binary"
+    mv -T -- "$binary_stage/arise" "$binary"
     unit_installed=1
     mv -T -- "$unit_stage/arise.service" "$unit"
     systemctl daemon-reload || fail "could not reload systemd"
@@ -283,10 +316,20 @@ if [ "$mode" = setup ]; then
     service_attempted=1
     start_service enable --now || fail "could not enable/start arise.service; inspect the journal"
 elif [ "$mode" = update ] || [ "$mode" = update-restart ]; then
-    cp -p -- "$binary" "$binary_stage/previous"
+    if [ "$migration" = 1 ]; then
+        cp -p -- "$unit" "$unit_stage/previous"
+    else
+        cp -p -- "$binary" "$binary_stage/previous"
+    fi
     quiesce_retry
     binary_installed=1
-    mv -T -- "$binary_stage/arised" "$binary"
+    mv -T -- "$binary_stage/arise" "$binary"
+    if [ "$migration" = 1 ]; then
+        unit_installed=1
+        mv -T -- "$unit_stage/arise.service" "$unit"
+        systemctl daemon-reload || fail "could not reload systemd"
+        check_unit
+    fi
     activate_if_needed
 else
     if [ "$mode" = recovery ]; then

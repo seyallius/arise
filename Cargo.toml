@@ -13,10 +13,6 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "arise"
-path = "src/bin/arise.rs"
-
-[[bin]]
-name = "arised"
 path = "src/main.rs"
 
 [dependencies]

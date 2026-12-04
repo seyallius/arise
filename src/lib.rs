@@ -1,4 +1,4 @@
-//! arised: a Linux recovery agent controlled from one private Telegram chat over outbound HTTPS.
+//! arise: a Linux recovery agent controlled from one private Telegram chat over outbound HTTPS.
 
 // Traits here are used only through generics inside this binary, so Send bounds are not needed.
 #![allow(async_fn_in_trait)]
@@ -24,23 +24,18 @@ use tokio::signal::unix::{signal, SignalKind};
 use tracing::{error, info};
 
 const CREDENTIAL_NAME: &str = "telegram_bot_token";
-const USAGE: &str = "usage: arised [--config PATH] [--token-file PATH]";
+const USAGE: &str = "usage: arise daemon [--config PATH] [--token-file PATH]";
 
-#[tokio::main(flavor = "current_thread")]
-pub async fn daemon_main() -> ExitCode {
-    daemon_entry().await
-}
-
-async fn daemon_entry() -> ExitCode {
+async fn daemon_entry(args: impl Iterator<Item = String>) -> ExitCode {
     tracing_subscriber::fmt()
         .without_time()
         .with_target(false)
         .with_ansi(false)
         .init();
-    match run().await {
+    match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            error!(error = %e, "arised stopped");
+            error!(error = %e, "arise daemon stopped");
             ExitCode::FAILURE
         }
     }
@@ -48,15 +43,14 @@ async fn daemon_entry() -> ExitCode {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn cli_main() -> ExitCode {
-    if std::env::args_os()
-        .next()
-        .as_deref()
-        .and_then(|arg| Path::new(arg).file_name())
-        == Some(std::ffi::OsStr::new("arised"))
-    {
-        return daemon_entry().await;
-    }
-    match cli::run().await {
+    let mut args = std::env::args().skip(1);
+    let command = args.next();
+    let result = match command.as_deref() {
+        Some("daemon") => return daemon_entry(args).await,
+        Some("--check-apply") => cli::check_apply(args),
+        _ => cli::run(command.as_deref(), args).await,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("arise: {error}");
@@ -65,16 +59,7 @@ pub async fn cli_main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), String> {
-    let mut args = std::env::args().skip(1).peekable();
-    match args.peek().map(String::as_str) {
-        Some("setup" | "update" | "apply") => return cli::run().await,
-        Some("--check-apply") => {
-            args.next();
-            return cli::check_apply(args);
-        }
-        _ => {}
-    }
+async fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     let args = Args::parse(args)?;
     let config = Config::load(&args.config)?;
     let token = read_token(args.token_file.as_deref())?;

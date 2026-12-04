@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = (ROOT / "packaging/arise.service").read_text()
+LEGACY_UNIT = (ROOT / "packaging/arise.service.legacy").read_text()
 CONFIG = b"host_label='test'\nallowed_user_id=1\nallowed_chat_id=1\n"
 RECOVERY = CONFIG + b"reboot_enabled=true\n"
 TOKEN = b"1234:fixture"
@@ -59,8 +60,18 @@ class DeployTest(unittest.TestCase):
                 'show --property=FragmentPath --value arise.service')
                     unit="$BASE/etc/systemd/system/arise.service"
                     if [ -f "$unit" ]; then echo "$unit"; fi;;
-                'show --property=DropInPaths --value arise.service') :;;
-                'daemon-reload') :;;
+                'show --property=DropInPaths --value arise.service')
+                    if [ -f "$BASE/drop-in" ]; then echo "$BASE/drop-in"; fi;;
+                'daemon-reload')
+                    if [ -f "$BASE/fail-reload" ]; then
+                        rm "$BASE/fail-reload"; exit 1
+                    fi
+                    unit="$BASE/etc/systemd/system/arise.service"
+                    if [ -f "$unit" ]; then
+                        cp "$unit" "$BASE/loaded-unit"
+                    else
+                        rm -f "$BASE/loaded-unit"
+                    fi;;
                 'enable --now arise.service')
                     touch "$BASE/enabled" "$BASE/active"
                     if [ -f "$BASE/fail-enable" ]; then
@@ -69,6 +80,12 @@ class DeployTest(unittest.TestCase):
                 'disable --now arise.service') rm -f "$BASE/enabled" "$BASE/active";;
                 'restart arise.service')
                     echo restart >>"$BASE/restarts"
+                    executable=$(sed -n 's/^ExecStart=\\([^ ]*\\).*/\\1/p' "$BASE/loaded-unit")
+                    [ -x "$BASE$executable" ] || exit 98
+                    echo "$executable" >>"$BASE/restart-executables"
+                    if [ -f "$BASE/fail-restart-running" ]; then
+                        touch "$BASE/active"; exit 1
+                    fi
                     if [ -f "$BASE/fail-restart" ] || [ -f "$BASE/fail-restart-always" ]; then
                         rm -f "$BASE/fail-restart" "$BASE/active"; exit 1
                     fi
@@ -76,6 +93,7 @@ class DeployTest(unittest.TestCase):
                 'is-active --quiet arise.service') [ -f "$BASE/active" ];;
                 'stop arise.service')
                     echo stop >>"$BASE/restarts"
+                    [ ! -f "$BASE/fail-stop" ] || exit 1
                     rm -f "$BASE/active" "$BASE/transition";;
                 *) exit 99;;
             esac
@@ -106,7 +124,7 @@ class DeployTest(unittest.TestCase):
         """)
         self.mock("mv", """
             case "$4" in
-                "$BASE"/etc/arise/*|"$BASE"/usr/local/bin/arised)
+                "$BASE"/etc/arise/*|"$BASE"/usr/local/bin/arise)
                     [ ! -f "$BASE/transition" ] || exit 98;;
             esac
             if [ -f "$BASE/fail-move" ] && [ "$4" = "$BASE/$(cat "$BASE/fail-move")" ]; then
@@ -126,7 +144,10 @@ class DeployTest(unittest.TestCase):
 
         self.config = self.base / "etc/arise/arise.toml"
         self.token = self.base / "etc/arise/telegram_bot_token"
-        self.binary = self.base / "usr/local/bin/arised"
+        self.binary = self.base / "usr/local/bin/arise"
+        self.legacy_binary = self.binary.with_name("arised")
+        self.unit = self.base / "etc/systemd/system/arise.service"
+        self.loaded_unit = self.base / "loaded-unit"
         self.grants = self.base / "etc/sudoers.d/arise-cli"
 
     def mock(self, name, body):
@@ -141,7 +162,10 @@ class DeployTest(unittest.TestCase):
             with os.fdopen(os.dup(fd), "wb") as stream:
                 stream.write(data)
             result = subprocess.run(
-                ["/bin/sh", "-c", self.script, "arise-deploy", mode, UNIT, str(os.getpid()), str(fd)],
+                [
+                    "/bin/sh", "-c", self.script, "arise-deploy", mode, UNIT,
+                    str(os.getpid()), str(fd), LEGACY_UNIT,
+                ],
                 env={**os.environ, "SUDO_UID": str(os.getuid()), "BASE": str(self.base)},
                 capture_output=True, text=True, timeout=10,
             )
@@ -155,7 +179,7 @@ class DeployTest(unittest.TestCase):
         return self.deploy("setup", CONFIG, TOKEN, DAEMON, success=success)
 
     def test_setup_rolls_back_partial_files_and_enable_then_can_retry(self):
-        (self.base / "fail-move").write_text("usr/local/bin/arised")
+        (self.base / "fail-move").write_text("usr/local/bin/arise")
         self.setup_service(success=False)
         self.assertFalse(self.config.parent.exists())
         self.assertFalse((self.base / "account").exists())
@@ -167,6 +191,88 @@ class DeployTest(unittest.TestCase):
         self.setup_service()
         self.assertEqual(self.token.read_bytes(), TOKEN)
         self.assertTrue((self.base / "enabled").exists())
+
+    def legacy_service(self):
+        self.setup_service()
+        self.binary.rename(self.legacy_binary)
+        self.unit.write_text(LEGACY_UNIT)
+        self.loaded_unit.write_text(LEGACY_UNIT)
+
+    def test_migrates_running_legacy_service_preserving_settings(self):
+        self.legacy_service()
+        legacy_grants = self.grants.with_name("arise")
+        legacy_grants.write_bytes(GRANT)
+        self.grants.write_bytes(b"")
+        self.deploy("update", binary=DAEMON)
+        self.assertEqual(self.unit.read_text(), UNIT)
+        self.assertEqual(self.loaded_unit.read_text(), UNIT)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertEqual(self.legacy_binary.read_bytes(), DAEMON)
+        self.assertEqual((self.base / "restart-executables").read_text(), "/usr/local/bin/arise\n")
+        self.assertTrue((self.base / "enabled").exists())
+        self.assertTrue((self.base / "active").exists())
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertEqual(legacy_grants.read_bytes(), GRANT)
+        self.assertEqual(self.grants.read_bytes(), b"")
+        self.deploy("apply", CONFIG, TOKEN)
+
+    def test_migrates_stopped_legacy_service_without_enabling_or_starting(self):
+        self.legacy_service()
+        (self.base / "active").unlink()
+        (self.base / "enabled").unlink()
+        self.deploy("update", binary=DAEMON)
+        self.assertEqual(self.loaded_unit.read_text(), UNIT)
+        self.assertFalse((self.base / "active").exists())
+        self.assertFalse((self.base / "enabled").exists())
+        self.assertFalse((self.base / "restarts").exists())
+
+    def test_migration_rolls_back_reload_and_restart_failures(self):
+        self.legacy_service()
+        for marker in ("fail-reload", "fail-restart"):
+            (self.base / marker).touch()
+            self.deploy("update", binary=DAEMON, success=False)
+            self.assertEqual(self.unit.read_text(), LEGACY_UNIT)
+            self.assertEqual(self.loaded_unit.read_text(), LEGACY_UNIT)
+            self.assertFalse(self.binary.exists())
+            self.assertEqual(self.legacy_binary.read_bytes(), DAEMON)
+            self.assertTrue((self.base / "enabled").exists())
+            self.assertTrue((self.base / "active").exists())
+        self.assertEqual(
+            (self.base / "restart-executables").read_text(),
+            "/usr/local/bin/arise\n/usr/local/bin/arised\n",
+        )
+
+    def test_migration_rejects_conflicts_and_customizations(self):
+        self.legacy_service()
+        self.binary.symlink_to("missing")
+        failure = self.deploy("update", binary=DAEMON, success=False)
+        self.assertIn("destination already exists", failure)
+        self.assertTrue(self.binary.is_symlink())
+        self.binary.unlink()
+        drop_in = self.base / "drop-in"
+        drop_in.touch()
+        self.assertIn("drop-in", self.deploy("update", binary=DAEMON, success=False))
+        drop_in.unlink()
+        self.unit.write_text(LEGACY_UNIT + "# local edit\n")
+        self.assertIn("custom systemd unit", self.deploy("update", binary=DAEMON, success=False))
+        self.assertFalse(self.binary.exists())
+        self.assertFalse((self.base / "restarts").exists())
+
+    def test_migration_restores_loaded_legacy_unit_even_if_stop_fails(self):
+        self.legacy_service()
+        (self.base / "fail-restart-running").touch()
+        (self.base / "fail-stop").touch()
+        failure = self.deploy("update", binary=DAEMON, success=False)
+        self.assertIn("rollback incomplete", failure)
+        self.assertIn("could not stop arise.service; retaining", failure)
+        self.assertEqual(self.unit.read_text(), LEGACY_UNIT)
+        self.assertEqual(self.loaded_unit.read_text(), LEGACY_UNIT)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertEqual(self.legacy_binary.read_bytes(), DAEMON)
+        self.assertTrue((self.base / "active").exists())
+        self.assertTrue((self.base / "enabled").exists())
+        self.assertEqual((self.base / "restarts").read_text(), "restart\nstop\n")
 
     def test_apply_rolls_back_files_and_grants_when_restart_fails(self):
         self.setup_service()
@@ -275,6 +381,39 @@ class DeployTest(unittest.TestCase):
                 subprocess.check_output(command, env={**env, **override}, text=True),
                 "explicit: update --restart\n",
             )
+        wrapper = self.base / "install.sh"
+        wrapper.write_text(
+            (ROOT / "packaging/install.sh").read_text().replace(
+                "/usr/local/bin/arise", str(self.base / "fake/arise"),
+            )
+        )
+        default_cargo = self.base / ".cargo"
+        default_cargo.symlink_to(cargo, target_is_directory=True)
+        wrapped = ["/bin/sh", wrapper, "update"]
+        installed_dir = self.base / "fake"
+        later_dir = self.base / "later cli"
+        later_dir.mkdir()
+        self.mock("later-arise", 'printf "later on PATH: %s\\n" "$*"')
+        (later_dir / "arise").symlink_to(installed_dir / "later-arise")
+        for path, cwd in (
+            (f"{installed_dir}:{later_dir}:/usr/bin", self.base),
+            (f"{installed_dir}:later cli:/usr/bin", self.base),
+            (f"{installed_dir}:", later_dir),
+        ):
+            self.assertEqual(
+                subprocess.check_output(wrapped, env={**env, "PATH": path}, cwd=cwd, text=True),
+                "later on PATH: update\n",
+            )
+        self.assertEqual(
+            subprocess.check_output(wrapped, env=env, text=True),
+            "explicit: update\n",
+        )
+        self.assertEqual(
+            subprocess.check_output(
+                wrapped, env={**env, "ARISE_CLI": str(installed_dir / "arise")}, text=True,
+            ),
+            "on PATH: update\n",
+        )
 
 
 if __name__ == "__main__":

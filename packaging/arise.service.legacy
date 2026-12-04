@@ -1,0 +1,27 @@
+[Unit]
+Description=arise recovery agent (Telegram)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=arise
+Group=arise
+ExecStart=/usr/local/bin/arised --config /etc/arise/arise.toml
+LoadCredential=telegram_bot_token:/etc/arise/telegram_bot_token
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=arised
+UMask=0077
+
+# Hardening that stays compatible with sudo. Do NOT add NoNewPrivileges=yes or settings that
+# imply it (SystemCallFilter, RestrictNamespaces, PrivateDevices, ProtectKernel*, ProtectClock,
+# MemoryDenyWriteExecute, RestrictRealtime, RestrictSUIDSGID, LockPersonality, DynamicUser, ...).
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

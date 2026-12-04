@@ -1,6 +1,6 @@
 # arise
 
-Rust daemon `arised` (systemd unit `arise.service`): a Linux recovery agent controlled from one private Telegram bot chat over outbound HTTPS. The full v1 spec is `ARISE-HANDOFF.md`. Read it before changing behavior; it wins over this file.
+Rust daemon `arise daemon` (systemd unit `arise.service`): a Linux recovery agent controlled from one private Telegram bot chat over outbound HTTPS. The full v1 spec is `ARISE-HANDOFF.md`. Read it before changing behavior; it wins over this file.
 
 ## Checks (all must pass before sign-off)
 

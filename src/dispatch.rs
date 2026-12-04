@@ -208,7 +208,7 @@ impl<O: HostOps> Dispatcher<O> {
         let mut lines = vec![
             format!("Host: {}\n(＾▽＾)", self.config.host_label),
             format!(
-                "Daemon: arised {VERSION}, uptime {}\n(・ω・)",
+                "Daemon: arise {VERSION}, uptime {}\n(・ω・)",
                 fmt_duration(self.started.elapsed())
             ),
         ];
@@ -644,7 +644,7 @@ mod tests {
         let status = say(&mut d, &t, "/status").await;
         for want in [
             "Host: lab-01",
-            "Daemon: arised ",
+            "Daemon: arise ",
             "OS uptime: 1h 0m 0s\n(・ω・)",
             "Boot time: 2023-11-14 21:13:20 UTC\n(・ω・)",
             "Service xrdp.service: active (running)",
