@@ -3,7 +3,7 @@
 use crate::{
     config::Config,
     ops::{self, HostOps, OpError},
-    telegram::{Transport, Update},
+    telegram::{Button, Callback, Transport, Update},
 };
 use rand::{rngs::OsRng, Rng};
 use std::time::Duration;
@@ -16,6 +16,7 @@ const CODE_LEN: usize = 8;
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const FAILURE_LOG_WINDOW: Duration = Duration::from_secs(60);
 const FAILURE_LOGS_PER_WINDOW: u32 = 10;
+const APP_MENU_TTL: Duration = Duration::from_secs(60);
 
 // ---- Command parsing ----
 
@@ -26,6 +27,7 @@ pub enum Command {
     Uptime,
     RestartService,
     Lock,
+    App,
     Restart,
     Confirm(String),
     Cancel,
@@ -59,6 +61,7 @@ pub fn parse(text: &str, bot_username: &str) -> Parsed {
         "/uptime" => (Command::Uptime, "/uptime"),
         "/restart_service" | "/restart-service" => (Command::RestartService, "/restart_service"),
         "/lock" => (Command::Lock, "/lock"),
+        "/app" => (Command::App, "/app"),
         "/restart" => (Command::Restart, "/restart"),
         "/cancel" => (Command::Cancel, "/cancel"),
         "/confirm" => {
@@ -85,12 +88,19 @@ struct PendingReboot {
     expires_at: Instant,
 }
 
+struct AppMenu {
+    message_id: i64,
+    expires_at: Instant,
+    buttons: Vec<Button>,
+}
+
 pub struct Dispatcher<O> {
     config: Config,
     bot_username: String,
     ops: O,
     started: Instant,
     pending: Option<PendingReboot>,
+    menu: Option<AppMenu>,
     failures: FailureLog,
 }
 
@@ -102,12 +112,18 @@ impl<O: HostOps> Dispatcher<O> {
             ops,
             started: Instant::now(),
             pending: None,
+            menu: None,
             failures: FailureLog::default(),
         }
     }
 
     pub async fn handle<T: Transport>(&mut self, transport: &T, update: &Update, now_unix: i64) {
         let update_id = update.update_id;
+        if let Some(callback) = &update.callback {
+            return self
+                .app_callback(transport, update_id, callback, now_unix)
+                .await;
+        }
         let text = match self.authorize(update, now_unix) {
             Ok(text) => text,
             Err(reason) => {
@@ -172,6 +188,7 @@ impl<O: HostOps> Dispatcher<O> {
             }
             Command::RestartService => self.restart_service(t, update_id).await,
             Command::Lock => self.lock(t, update_id).await,
+            Command::App => self.app_menu(t, update_id).await,
             Command::Restart => self.request_reboot(t, update_id).await,
             Command::Confirm(code) => self.confirm(t, update_id, &code).await,
             Command::Cancel => {
@@ -200,10 +217,15 @@ impl<O: HostOps> Dispatcher<O> {
         } else {
             "disabled (not configured)"
         };
+        let app = if self.config.apps.is_empty() {
+            "disabled (not configured)"
+        } else {
+            "start a configured desktop app"
+        };
         format!(
             "Hi! arise is watching over {}.\n(＾▽＾)\n\n\
              /status - host and daemon status\n/uptime - OS uptime\n\
-             /restart_service - {service}\n/lock - {lock}\n/restart - {reboot}\n\
+             /restart_service - {service}\n/lock - {lock}\n/app - {app}\n/restart - {reboot}\n\
              /confirm CODE - confirm a pending reboot\n/cancel - cancel a pending reboot\n/help - show this list\n\n\
              Ready when you are.",
             self.config.host_label
@@ -262,6 +284,110 @@ impl<O: HostOps> Dispatcher<O> {
             }
         };
         self.send(t, "lock", update_id, outcome, text).await;
+    }
+
+    async fn app_menu<T: Transport>(&mut self, t: &T, update_id: i64) {
+        self.menu = None;
+        if self.config.apps.is_empty() {
+            return self
+                .send(
+                    t,
+                    "app",
+                    update_id,
+                    "disabled",
+                    "Desktop app launching is disabled on this host.",
+                )
+                .await;
+        }
+        let buttons: Vec<_> = self
+            .config
+            .apps
+            .iter()
+            .map(|app| Button {
+                text: app.label.clone(),
+                callback_data: format!("{:032x}", OsRng.gen::<u128>()),
+            })
+            .collect();
+        let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
+        match t
+            .send_menu(chat_id, "Send the app you want to start", &buttons)
+            .await
+        {
+            Ok(message_id) => {
+                self.menu = Some(AppMenu {
+                    message_id,
+                    buttons,
+                    expires_at: Instant::now() + APP_MENU_TTL,
+                });
+                info!(
+                    action = "app",
+                    update_id,
+                    user_id,
+                    chat_id,
+                    outcome = "prompted",
+                    "handled"
+                );
+            }
+            Err(error) => warn!(
+                action = "app",
+                update_id,
+                user_id,
+                chat_id,
+                ?error,
+                "menu not sent"
+            ),
+        }
+    }
+
+    async fn app_callback<T: Transport>(&mut self, t: &T, update_id: i64, cb: &Callback, now: i64) {
+        let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
+        let Some(message) = &cb.message else { return };
+        if cb.from.is_bot
+            || cb.from.id != user_id
+            || message.chat.id != chat_id
+            || message.chat.kind != "private"
+        {
+            return;
+        }
+        let selected = self.menu.as_ref().and_then(|menu| {
+            let data = cb.data.as_deref()?;
+            if menu.message_id != message.message_id
+                || Instant::now() >= menu.expires_at
+                || !message.fresh(now)
+            {
+                return None;
+            }
+            menu.buttons
+                .iter()
+                .position(|button| button.callback_data == data)
+        });
+        let Some(index) = selected else {
+            let _ = t
+                .answer_callback(&cb.id, "This app menu is no longer active. Send /app.")
+                .await;
+            return;
+        };
+        self.menu = None;
+        if let Err(error) = t.answer_callback(&cb.id, "Requesting app launch…").await {
+            warn!(
+                action = "app",
+                update_id,
+                user_id,
+                chat_id,
+                ?error,
+                "callback not acknowledged"
+            );
+        }
+        let argv = ops::app_argv(&self.config.apps[index].desktop_id);
+        let (outcome, text) = match self.ops.run_mutation(&argv).await {
+            Ok(()) => ("requested", "App launch requested."),
+            Err(OpError::TimedOut) => (
+                "timeout",
+                "App launch timed out; it may still have been requested.",
+            ),
+            Err(_) => ("failed", "Could not request app launch."),
+        };
+        self.send(t, "app", update_id, outcome, text).await;
     }
 
     async fn restart_service<T: Transport>(&mut self, t: &T, update_id: i64) {
@@ -749,6 +875,74 @@ mod tests {
             "--lock-session",
         ];
         assert_eq!(d.ops.mutations(), [argv, argv]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn app_callbacks_are_bound_to_the_latest_menu_and_consumed_once() {
+        let t = FakeTelegram::default();
+        let mut d = dispatcher(
+            "app_user = 'desktop'\n[[apps]]\nlabel = 'Zen'\ndesktop_id = 'zen.desktop'\n",
+        );
+        assert_eq!(
+            say(&mut d, &t, "/app").await,
+            "Send the app you want to start"
+        );
+        say(&mut d, &t, "/app").await;
+        let menus = t.menus.lock().unwrap().clone();
+        let (old, current) = (&menus[0][0].callback_data, &menus[1][0].callback_data);
+        assert_eq!(menus[1][0].text, "Zen");
+        let click = |id, user, chat, kind, message_id, date, data: &str| {
+            Update::from_value(json!({"update_id": id, "callback_query": {
+                "id": "test-callback", "from": {"id": user, "is_bot": false}, "data": data,
+                "message": {"message_id": message_id, "date": date, "chat": {"id": chat, "type": kind}},
+            }})).unwrap()
+        };
+        for u in [
+            click(2, USER + 1, CHAT, "private", 2, NOW, current),
+            click(3, USER, CHAT + 1, "private", 2, NOW, current),
+            click(4, USER, CHAT, "group", 2, NOW, current),
+        ] {
+            d.handle(&t, &u, NOW).await;
+        }
+        assert!(t.answers.lock().unwrap().is_empty());
+        for u in [
+            click(5, USER, CHAT, "private", 1, NOW, current),
+            click(6, USER, CHAT, "private", 2, NOW, old),
+            click(7, USER, CHAT, "private", 2, NOW - 121, current),
+            click(8, USER, CHAT, "private", 2, NOW, "zen.desktop"),
+        ] {
+            d.handle(&t, &u, NOW).await;
+        }
+        assert_eq!(t.answers.lock().unwrap().len(), 4);
+        assert!(d.ops.mutations().is_empty());
+        let callback = |id| click(id, USER, CHAT, "private", 2, NOW, current);
+        t.push(Ok(vec![callback(9), callback(9), callback(10)]));
+        let updates = telegram::poll(&t, &mut Cursor::default(), &mut Backoff::default())
+            .await
+            .unwrap();
+        for u in updates {
+            d.handle(&t, &u, NOW).await;
+        }
+        assert_eq!(t.answers.lock().unwrap().len(), 6);
+        assert_eq!(
+            d.ops.mutations(),
+            [[
+                "/usr/bin/sudo",
+                "-n",
+                "--",
+                "/usr/local/bin/arise",
+                "--launch-app",
+                "zen.desktop"
+            ]]
+        );
+
+        say(&mut d, &t, "/app").await;
+        let expired = t.menus.lock().unwrap()[2][0].callback_data.clone();
+        tokio::time::advance(APP_MENU_TTL).await;
+        d.handle(&t, &click(11, USER, CHAT, "private", 3, NOW, &expired), NOW)
+            .await;
+        assert_eq!(d.ops.mutations().len(), 1);
+        assert_eq!(t.answers.lock().unwrap().len(), 7);
     }
 
     #[tokio::test]

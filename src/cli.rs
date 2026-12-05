@@ -532,11 +532,16 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
     if !recovery
         && (current.service_unit != next.service_unit
             || current.reboot_enabled != next.reboot_enabled
-            || current.lock_user != next.lock_user)
+            || current.lock_user != next.lock_user
+            || current.app_user != next.app_user
+            || current.apps != next.apps)
     {
         return Err("changing recovery actions requires `arise apply --recovery`".into());
     }
     if recovery {
+        if next.app_user.is_some() && !crate::app::launcher_installed() {
+            return Err("app launching requires gtk-launch, systemd-run and systemd-notify".into());
+        }
         if let Some(unit) = &next.service_unit {
             let installed = Command::new(crate::ops::SYSTEMCTL)
                 .args([
@@ -564,7 +569,10 @@ fn same_recovery_chat(current: &Config, next: &Config) -> bool {
 }
 
 fn recovery_enabled(config: &Config) -> bool {
-    config.reboot_enabled || config.service_unit.is_some() || config.lock_user.is_some()
+    config.reboot_enabled
+        || config.service_unit.is_some()
+        || config.lock_user.is_some()
+        || config.app_user.is_some()
 }
 
 fn recovery_grants(config: &Config) -> String {
@@ -582,6 +590,9 @@ fn recovery_grants(config: &Config) -> String {
     }
     if config.lock_user.is_some() {
         append(crate::ops::lock_argv());
+    }
+    for app in &config.apps {
+        append(crate::ops::app_argv(&app.desktop_id));
     }
     grants
 }
@@ -727,6 +738,24 @@ mod tests {
             recovery_grants(&config),
             format!("{restart}arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n")
         );
+    }
+
+    #[test]
+    fn app_grants_match_only_the_configured_entries() {
+        let base = "host_label = 'lab'\nallowed_user_id = 1\nallowed_chat_id = 1\n";
+        let disabled = Config::parse(base).unwrap();
+        let mut enabled = Config::parse(&format!(
+            "{base}app_user = 'desktop'\n[[apps]]\nlabel = 'Zen'\ndesktop_id = 'zen.desktop'\n"
+        ))
+        .unwrap();
+        assert!(recovery_enabled(&enabled));
+        assert_eq!(
+            recovery_grants(&enabled),
+            "arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app zen.desktop\n"
+        );
+        assert!(recovery_grants(&disabled).is_empty());
+        enabled.allowed_chat_id += 1;
+        assert!(!same_recovery_chat(&enabled, &disabled));
     }
 
     #[test]

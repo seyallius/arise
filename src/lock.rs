@@ -16,7 +16,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const LOGINCTL: &str = "/usr/bin/loginctl";
 const MAX_OUTPUT: u64 = 16_384;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const DESKTOP_TIMEOUT: Duration = Duration::from_secs(15);
 const LOGINCTL_OPTIONS: &[&str] = &["--no-pager", "--no-ask-password"];
 
 #[derive(Deserialize)]
@@ -26,29 +26,30 @@ struct Session {
 
 pub async fn run() -> Result<(), String> {
     let failed = || "could not request desktop lock".to_owned();
-    // SAFETY: geteuid has no arguments or preconditions.
-    if unsafe { libc::geteuid() } != 0 {
-        return Err(failed());
-    }
-    // Share the deployment lock so a request never reads partially applied settings.
-    let etc = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open("/etc")
-        .map_err(|_| failed())?;
-    // SAFETY: etc holds the open descriptor throughout the request.
-    if unsafe { libc::flock(etc.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
-        return Err(failed());
-    }
-    let user = installed_user().ok_or_else(failed)?;
-    timeout(LOCK_TIMEOUT, lock_session(&user, loginctl))
+    let (_guard, config) = installed_config().ok_or_else(failed)?;
+    let user = config.lock_user.ok_or_else(failed)?;
+    timeout(DESKTOP_TIMEOUT, lock_session(&user, loginctl))
         .await
         .ok()
         .flatten()
         .ok_or_else(failed)
 }
 
-fn installed_user() -> Option<String> {
+pub(crate) fn installed_config() -> Option<(fs::File, Config)> {
+    // SAFETY: geteuid has no arguments or preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    // Share the deployment lock so a request never reads partially applied settings.
+    let etc = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open("/etc")
+        .ok()?;
+    // SAFETY: etc holds the open descriptor throughout the request.
+    if unsafe { libc::flock(etc.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return None;
+    }
     let trusted = |meta: &fs::Metadata| meta.uid() == 0 && meta.mode() & 0o022 == 0;
     for path in ["/", "/etc", "/etc/arise"] {
         let meta = fs::symlink_metadata(path).ok()?;
@@ -70,10 +71,10 @@ fn installed_user() -> Option<String> {
     if text.len() as u64 > MAX_CONFIG {
         return None;
     }
-    Config::parse(&text).ok()?.lock_user
+    Some((etc, Config::parse(&text).ok()?))
 }
 
-async fn loginctl(argv: Vec<String>) -> Option<String> {
+pub(crate) async fn loginctl(argv: Vec<String>) -> Option<String> {
     let (program, args) = argv.split_first()?;
     let mut child = Command::new(program)
         .args(args)
@@ -104,13 +105,35 @@ where
     F: FnMut(Vec<String>) -> R,
     R: std::future::Future<Output = Option<String>>,
 {
-    let args = |items: &[&str]| {
-        std::iter::once(LOGINCTL)
-            .chain(LOGINCTL_OPTIONS.iter().copied())
-            .chain(items.iter().copied())
-            .map(String::from)
-            .collect()
-    };
+    let desktop = select_desktop(user, false, &mut loginctl).await?;
+    loginctl(args(&["lock-session", "--", &desktop.id])).await?;
+    Some(())
+}
+
+pub(crate) fn args(items: &[&str]) -> Vec<String> {
+    std::iter::once(LOGINCTL)
+        .chain(LOGINCTL_OPTIONS.iter().copied())
+        .chain(items.iter().copied())
+        .map(String::from)
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Desktop {
+    pub id: String,
+    pub uid: u32,
+    pub kind: String,
+}
+
+pub(crate) async fn select_desktop<F, R>(
+    user: &str,
+    exclusive: bool,
+    mut loginctl: F,
+) -> Option<Desktop>
+where
+    F: FnMut(Vec<String>) -> R,
+    R: std::future::Future<Output = Option<String>>,
+{
     let show = |id: &str| {
         args(&[
             "--all",
@@ -130,6 +153,7 @@ where
     let output = loginctl(args(&["--output=json", "list-sessions"])).await?;
     let sessions: Vec<Session> = serde_json::from_str(&output).ok()?;
     let mut selected = None;
+    let mut graphical_count = 0;
     for session in &sessions {
         let id = session.session.as_str();
         if id.is_empty()
@@ -140,20 +164,24 @@ where
             return None;
         }
         let properties = loginctl(show(id)).await?;
-        if matches_desktop(&properties, id, user)? && selected.replace(id).is_some() {
-            return None;
+        if let (Some(desktop), active_local) = desktop(&properties, id, user)? {
+            graphical_count += 1;
+            if active_local && selected.replace(desktop).is_some() {
+                return None;
+            }
         }
     }
-    let id = selected?;
-    // The active desktop may have changed during enumeration.
-    if !matches_desktop(&loginctl(show(id)).await?, id, user)? {
+    let selected = selected?;
+    if exclusive && graphical_count != 1 {
         return None;
     }
-    loginctl(args(&["lock-session", "--", id])).await?;
-    Some(())
+    // The active desktop may have changed during enumeration.
+    let (rechecked, active_local) =
+        desktop(&loginctl(show(&selected.id)).await?, &selected.id, user)?;
+    (active_local && rechecked.as_ref() == Some(&selected)).then_some(selected)
 }
 
-fn matches_desktop(properties: &str, id: &str, user: &str) -> Option<bool> {
+fn desktop(properties: &str, id: &str, user: &str) -> Option<(Option<Desktop>, bool)> {
     let value = |key| {
         let mut values = properties.lines().filter_map(|line| {
             let (field, value) = line.split_once('=')?;
@@ -178,15 +206,18 @@ fn matches_desktop(properties: &str, id: &str, user: &str) -> Option<bool> {
         value("Class")?,
         value("Seat")?,
     );
-    Some(
-        uid != 0
-            && name == user
-            && active
-            && !remote
-            && matches!(kind, "x11" | "wayland")
-            && matches!(class, "user" | "user-light")
-            && !seat.is_empty(),
-    )
+    let graphical = uid != 0
+        && name == user
+        && matches!(kind, "x11" | "wayland")
+        && matches!(class, "user" | "user-light");
+    Some((
+        graphical.then(|| Desktop {
+            id: id.into(),
+            uid,
+            kind: kind.into(),
+        }),
+        active && !remote && !seat.is_empty(),
+    ))
 }
 
 #[cfg(test)]
@@ -282,6 +313,20 @@ mod tests {
         );
         assert_eq!(calls.len(), 4);
         assert_eq!(calls[3][3..], ["lock-session", "--", "c1"]);
+    }
+
+    #[tokio::test]
+    async fn app_selection_rejects_another_desktop_for_the_same_user() {
+        let mut replies = [
+            r#"[{"session":"c1"},{"session":"c2"}]"#.to_owned(),
+            desktop("c1"),
+            desktop("c2").replace("Active=yes", "Active=no"),
+        ]
+        .into_iter();
+        assert_eq!(
+            select_desktop("desktop", true, |_| ready(replies.next())).await,
+            None
+        );
     }
 
     #[tokio::test]

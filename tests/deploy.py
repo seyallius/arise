@@ -18,6 +18,8 @@ TOKEN = b"1234:fixture"
 GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n"
 LOCK = CONFIG + b"lock_user='desktop'\n"
 LOCK_GRANT = b"arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session\n"
+APP = CONFIG + b"app_user='desktop'\n[[apps]]\nlabel='Zen'\ndesktop_id='zen.desktop'\n"
+APP_GRANT = b"arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app zen.desktop\n"
 DAEMON = b"""#!/bin/sh
 [ "$1" = --check-apply ] || exit 99
 if [ "${4:-}" = --recovery ] && grep -q '^reboot_enabled=true$' "$3"; then
@@ -25,6 +27,9 @@ if [ "${4:-}" = --recovery ] && grep -q '^reboot_enabled=true$' "$3"; then
 fi
 if [ "${4:-}" = --recovery ] && grep -q '^lock_user=' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session'
+fi
+if [ "${4:-}" = --recovery ] && grep -q '^app_user=' "$3"; then
+    echo 'arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app zen.desktop'
 fi
 """
 
@@ -326,6 +331,15 @@ class DeployTest(unittest.TestCase):
         self.deploy("recovery", CONFIG, TOKEN, success=False)
         self.assertEqual(self.config.read_bytes(), LOCK)
         self.assertEqual(self.grants.read_bytes(), LOCK_GRANT)
+        self.deploy("recovery", CONFIG, TOKEN)
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.grants.read_bytes(), b"")
+
+    def test_app_grant_is_installed_and_revoked(self):
+        self.setup_service()
+        self.deploy("recovery", APP, TOKEN)
+        self.assertEqual(self.config.read_bytes(), APP)
+        self.assertEqual(self.grants.read_bytes(), APP_GRANT)
         self.deploy("recovery", CONFIG, TOKEN)
         self.assertEqual(self.config.read_bytes(), CONFIG)
         self.assertEqual(self.grants.read_bytes(), b"")

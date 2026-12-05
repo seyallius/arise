@@ -16,6 +16,18 @@ allowed_chat_id = 123456789
 # Omit to disable desktop lock. Use arise apply --recovery to change this setting.
 # lock_user = "desktop-user"
 
+# Optional /app: set the local desktop login and list its installed desktop entry IDs.
+# Apply with `arise apply --recovery`. Remove app_user and all [[apps]] to disable.
+# app_user = "desktop-user"
+#
+# [[apps]]
+# label = "GoLand"
+# desktop_id = "jetbrains-goland.desktop"
+#
+# [[apps]]
+# label = "Zen"
+# desktop_id = "app.zen_browser.zen.desktop"
+
 # Optional: allow /restart (full reboot, needs /confirm). Default false.
 reboot_enabled = false
 

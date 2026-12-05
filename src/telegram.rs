@@ -23,11 +23,12 @@ const MAX_FUTURE_SECS: i64 = 30;
 
 // ---- Public types ----
 
-/// One update. `message` is `None` for other update kinds or messages we cannot parse.
+/// One update; unsupported or malformed payloads can still advance the cursor.
 #[derive(Debug)]
 pub struct Update {
     pub update_id: i64,
     pub message: Option<Message>,
+    pub callback: Option<Callback>,
 }
 
 impl Update {
@@ -37,8 +38,45 @@ impl Update {
         let message = value
             .get("message")
             .and_then(|m| Message::deserialize(m).ok());
-        Some(Self { update_id, message })
+        let callback = value
+            .get("callback_query")
+            .and_then(|query| Callback::deserialize(query).ok());
+        Some(Self {
+            update_id,
+            message,
+            callback,
+        })
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Callback {
+    pub id: String,
+    pub from: User,
+    pub message: Option<CallbackMessage>,
+    pub data: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CallbackMessage {
+    pub message_id: i64,
+    pub date: i64,
+    pub chat: Chat,
+}
+
+impl CallbackMessage {
+    pub fn fresh(&self, now: i64) -> bool {
+        self.date > 0
+            && now
+                .checked_sub(self.date)
+                .is_some_and(|age| (-MAX_FUTURE_SECS..=MAX_AGE_SECS).contains(&age))
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Button {
+    pub text: String,
+    pub callback_data: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +173,13 @@ pub trait Transport {
         timeout_secs: u64,
     ) -> Result<Vec<Update>, ApiError>;
     async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), ApiError>;
+    async fn send_menu(
+        &self,
+        chat_id: i64,
+        text: &str,
+        buttons: &[Button],
+    ) -> Result<i64, ApiError>;
+    async fn answer_callback(&self, id: &str, text: &str) -> Result<(), ApiError>;
 }
 
 // ---- HTTP transport ----
@@ -210,7 +255,8 @@ impl Transport for HttpTransport {
         offset: Option<i64>,
         timeout_secs: u64,
     ) -> Result<Vec<Update>, ApiError> {
-        let mut body = json!({ "timeout": timeout_secs, "allowed_updates": ["message"] });
+        let mut body =
+            json!({ "timeout": timeout_secs, "allowed_updates": ["message", "callback_query"] });
         if let Some(offset) = offset {
             body["offset"] = offset.into();
         }
@@ -229,6 +275,33 @@ impl Transport for HttpTransport {
     async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), ApiError> {
         let body = json!({ "chat_id": chat_id, "text": text });
         let _: IgnoredAny = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
+        Ok(())
+    }
+
+    async fn send_menu(
+        &self,
+        chat_id: i64,
+        text: &str,
+        buttons: &[Button],
+    ) -> Result<i64, ApiError> {
+        let rows: Vec<_> = buttons.iter().map(|button| [button]).collect();
+        let body =
+            json!({ "chat_id": chat_id, "text": text, "reply_markup": {"inline_keyboard": rows} });
+        #[derive(Deserialize)]
+        struct SentMessage {
+            message_id: i64,
+        }
+        let message: SentMessage = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
+        (message.message_id > 0)
+            .then_some(message.message_id)
+            .ok_or(ApiError::Rejected)
+    }
+
+    async fn answer_callback(&self, id: &str, text: &str) -> Result<(), ApiError> {
+        let body = json!({ "callback_query_id": id, "text": text });
+        let _: IgnoredAny = self
+            .call("answerCallbackQuery", body, REQUEST_DEADLINE)
+            .await?;
         Ok(())
     }
 }

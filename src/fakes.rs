@@ -3,7 +3,7 @@
 use crate::{
     config::ServiceUnit,
     ops::{HostOps, OpError},
-    telegram::{ApiError, Transport, Update},
+    telegram::{ApiError, Button, Transport, Update},
 };
 use std::{collections::VecDeque, sync::Mutex, time::Duration};
 
@@ -12,6 +12,8 @@ pub struct FakeTelegram {
     queue: Mutex<VecDeque<Result<Vec<Update>, ApiError>>>,
     calls: Mutex<Vec<(Option<i64>, u64)>>,
     sent: Mutex<Vec<String>>,
+    pub menus: Mutex<Vec<Vec<Button>>>,
+    pub answers: Mutex<Vec<String>>,
     pub fail_sends: Mutex<bool>,
 }
 
@@ -56,6 +58,23 @@ impl Transport for FakeTelegram {
             return Err(ApiError::Transient("transport"));
         }
         self.sent.lock().unwrap().push(text.to_owned());
+        Ok(())
+    }
+
+    async fn send_menu(
+        &self,
+        chat_id: i64,
+        text: &str,
+        buttons: &[Button],
+    ) -> Result<i64, ApiError> {
+        self.send_message(chat_id, text).await?;
+        let mut menus = self.menus.lock().unwrap();
+        menus.push(buttons.to_vec());
+        Ok(menus.len() as i64)
+    }
+
+    async fn answer_callback(&self, _id: &str, text: &str) -> Result<(), ApiError> {
+        self.answers.lock().unwrap().push(text.to_owned());
         Ok(())
     }
 }

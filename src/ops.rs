@@ -8,6 +8,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 pub const SUDO: &str = "/usr/bin/sudo";
 pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
 pub const LOCK_HELPER: &str = "--lock-session";
+pub const APP_HELPER: &str = "--launch-app";
 const PROC_UPTIME: &str = "/proc/uptime";
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,6 +38,19 @@ pub fn lock_argv() -> Vec<String> {
     [SUDO, "-n", "--", "/usr/local/bin/arise", LOCK_HELPER]
         .map(String::from)
         .to_vec()
+}
+
+pub fn app_argv(desktop_id: &str) -> Vec<String> {
+    [
+        SUDO,
+        "-n",
+        "--",
+        "/usr/local/bin/arise",
+        APP_HELPER,
+        desktop_id,
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 pub trait HostOps {

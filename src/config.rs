@@ -46,6 +46,8 @@ pub struct Config {
     pub allowed_chat_id: i64,
     pub service_unit: Option<ServiceUnit>,
     pub lock_user: Option<String>,
+    pub app_user: Option<String>,
+    pub apps: Vec<App>,
     pub reboot_enabled: bool,
     pub confirmation_ttl: Duration,
 }
@@ -72,15 +74,23 @@ impl Config {
             .as_deref()
             .map(ServiceUnit::parse)
             .transpose()?;
-        if raw.lock_user.as_deref().is_some_and(|name| {
-            name.len() > 32
-                || !name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
-                || matches!(name, "root" | "arise")
-        }) {
-            return Err("lock_user must be a literal non-root desktop account (lowercase letters, digits, _ or -; starts with a letter or _)".into());
+        for (field, user) in [("lock_user", &raw.lock_user), ("app_user", &raw.app_user)] {
+            if user.as_deref().is_some_and(|name| !valid_account(name)) {
+                return Err(format!("{field} must be a literal non-root desktop account (lowercase letters, digits, _ or -; starts with a letter or _)"));
+            }
+        }
+        if raw.app_user.is_some() == raw.apps.is_empty() || raw.apps.len() > 10 {
+            return Err("configure app_user together with 1-10 apps".into());
+        }
+        for (index, app) in raw.apps.iter().enumerate() {
+            validate_label(&app.label).map_err(|_| "invalid app label")?;
+            if !valid_desktop_id(&app.desktop_id)
+                || raw.apps[..index]
+                    .iter()
+                    .any(|other| other.desktop_id == app.desktop_id || other.label == app.label)
+            {
+                return Err("apps must have unique labels and literal .desktop IDs".into());
+            }
         }
         Ok(Self {
             host_label: raw.host_label,
@@ -88,6 +98,8 @@ impl Config {
             allowed_chat_id: raw.allowed_chat_id,
             service_unit,
             lock_user: raw.lock_user,
+            app_user: raw.app_user,
+            apps: raw.apps,
             reboot_enabled: raw.reboot_enabled,
             confirmation_ttl: Duration::from_secs(raw.confirmation_ttl_secs),
         })
@@ -102,10 +114,39 @@ struct RawConfig {
     allowed_chat_id: i64,
     service_unit: Option<String>,
     lock_user: Option<String>,
+    app_user: Option<String>,
+    #[serde(default)]
+    apps: Vec<App>,
     #[serde(default)]
     reboot_enabled: bool,
     #[serde(default = "default_ttl_secs")]
     confirmation_ttl_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub label: String,
+    pub desktop_id: String,
+}
+
+fn valid_account(name: &str) -> bool {
+    name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+        && !matches!(name, "root" | "arise")
+}
+
+pub(crate) fn valid_desktop_id(id: &str) -> bool {
+    id.len() <= 128
+        && id.strip_suffix(".desktop").is_some_and(|stem| {
+            stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && stem
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
 }
 
 fn default_ttl_secs() -> u64 {
@@ -193,6 +234,25 @@ mod tests {
             "x.service ",
         ] {
             assert!(ServiceUnit::parse(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn apps_require_a_literal_account_and_desktop_ids() {
+        let app = "[[apps]]\nlabel = 'GoLand'\ndesktop_id = 'jetbrains-goland.desktop'\n";
+        let enabled = format!("{BASE}app_user = 'desktop'\n{app}");
+        assert_eq!(Config::parse(&enabled).unwrap().apps[0].label, "GoLand");
+        for bad in [
+            format!("{BASE}{app}"),
+            format!("{BASE}app_user = 'desktop'"),
+            format!("{enabled}{app}"),
+            enabled.replace("'desktop'", "'root'"),
+            enabled.replace("jetbrains-goland.desktop", "../../goland.desktop"),
+            enabled.replace("jetbrains-goland.desktop", "goland*.desktop"),
+            enabled.replace("jetbrains-goland.desktop", "--goland.desktop"),
+            format!("{enabled}args = ['--profile']"),
+        ] {
+            assert!(Config::parse(&bad).is_err(), "accepted {bad}");
         }
     }
 }

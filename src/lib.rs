@@ -3,6 +3,7 @@
 // Traits here are used only through generics inside this binary, so Send bounds are not needed.
 #![allow(async_fn_in_trait)]
 
+mod app;
 mod cli;
 mod config;
 mod dispatch;
@@ -50,6 +51,14 @@ pub async fn cli_main() -> ExitCode {
         Some("daemon") => return daemon_entry(args).await,
         Some("--check-apply") => cli::check_apply(args),
         Some(ops::LOCK_HELPER) if args.next().is_none() => lock::run().await,
+        Some(ops::APP_HELPER) => match (args.next(), args.next()) {
+            (Some(id), None) => app::request(&id).await,
+            _ => Err("invalid app request".into()),
+        },
+        Some(app::SESSION_LAUNCHER) => match (args.next(), args.next(), args.next(), args.next()) {
+            (Some(user), Some(session), Some(id), None) => app::launch(&user, &session, &id).await,
+            _ => Err("invalid desktop launch".into()),
+        },
         _ => cli::run(command.as_deref(), args).await,
     };
     match result {
@@ -216,6 +225,19 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        async fn send_menu(
+            &self,
+            _: i64,
+            _: &str,
+            _: &[telegram::Button],
+        ) -> Result<i64, ApiError> {
+            unreachable!("startup must never send a menu")
+        }
+
+        async fn answer_callback(&self, _: &str, _: &str) -> Result<(), ApiError> {
+            unreachable!("startup must never answer callbacks")
         }
     }
 
