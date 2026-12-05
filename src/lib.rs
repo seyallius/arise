@@ -47,7 +47,15 @@ async fn daemon_entry(args: impl Iterator<Item = String>) -> ExitCode {
 pub async fn cli_main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
-    let result = match command.as_deref() {
+    let command = command.as_deref();
+    let args: Vec<_> = args.collect();
+    if let Some(help) = cli::help(command, &args) {
+        println!("{help}");
+        return ExitCode::SUCCESS;
+    }
+
+    let mut args = args.into_iter();
+    let result = match command {
         Some("daemon") => return daemon_entry(args).await,
         Some("--check-apply") => cli::check_apply(args),
         Some(ops::LOCK_HELPER) if args.next().is_none() => lock::run().await,
@@ -59,7 +67,7 @@ pub async fn cli_main() -> ExitCode {
             (Some(user), Some(session), Some(id), None) => app::launch(&user, &session, &id).await,
             _ => Err("invalid desktop launch".into()),
         },
-        _ => cli::run(command.as_deref(), args).await,
+        _ => cli::run(command, args).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -272,6 +280,11 @@ mod tests {
         assert_eq!(
             (a.config, a.token_file),
             (PathBuf::from("/tmp/a.toml"), Some(PathBuf::from("/tmp/t")))
+        );
+        let a = args(&["--config", "--help", "--token-file", "-h"]).unwrap();
+        assert_eq!(
+            (a.config, a.token_file),
+            (PathBuf::from("--help"), Some(PathBuf::from("-h")))
         );
         let err = args(&["123456:SECRET"]).err().unwrap();
         assert!(!err.contains("SECRET"));

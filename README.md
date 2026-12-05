@@ -6,6 +6,8 @@ Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled thro
 
 After discarding queued messages, each daemon start attempts to send a host-labeled ready message to the paired chat. If delivery fails, the daemon still polls. Resend anything you sent while the daemon was down or starting once it is ready. Send `/status` to check the running version and `/help` to see which actions are enabled.
 
+For local CLI help, run `arise --help` or `arise help COMMAND`.
+
 ## First setup
 
 1. In Telegram, send `/newbot` to **@BotFather** and keep the token for a dedicated bot for this host.
