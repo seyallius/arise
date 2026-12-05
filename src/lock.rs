@@ -135,7 +135,7 @@ where
     R: std::future::Future<Output = Option<String>>,
 {
     let show = |id: &str| {
-        args(&[
+        let mut properties = vec![
             "--all",
             "--property=Id",
             "--property=User",
@@ -145,10 +145,12 @@ where
             "--property=Type",
             "--property=Class",
             "--property=Seat",
-            "show-session",
-            "--",
-            id,
-        ])
+        ];
+        if exclusive {
+            properties.push("--property=State");
+        }
+        properties.extend(["show-session", "--", id]);
+        args(&properties)
     };
     let output = loginctl(args(&["--output=json", "list-sessions"])).await?;
     let sessions: Vec<Session> = serde_json::from_str(&output).ok()?;
@@ -164,7 +166,7 @@ where
             return None;
         }
         let properties = loginctl(show(id)).await?;
-        if let (Some(desktop), active_local) = desktop(&properties, id, user)? {
+        if let (Some(desktop), active_local) = desktop(&properties, id, user, exclusive)? {
             graphical_count += 1;
             if active_local && selected.replace(desktop).is_some() {
                 return None;
@@ -176,12 +178,21 @@ where
         return None;
     }
     // The active desktop may have changed during enumeration.
-    let (rechecked, active_local) =
-        desktop(&loginctl(show(&selected.id)).await?, &selected.id, user)?;
+    let (rechecked, active_local) = desktop(
+        &loginctl(show(&selected.id)).await?,
+        &selected.id,
+        user,
+        exclusive,
+    )?;
     (active_local && rechecked.as_ref() == Some(&selected)).then_some(selected)
 }
 
-fn desktop(properties: &str, id: &str, user: &str) -> Option<(Option<Desktop>, bool)> {
+fn desktop(
+    properties: &str,
+    id: &str,
+    user: &str,
+    exclusive: bool,
+) -> Option<(Option<Desktop>, bool)> {
     let value = |key| {
         let mut values = properties.lines().filter_map(|line| {
             let (field, value) = line.split_once('=')?;
@@ -209,7 +220,8 @@ fn desktop(properties: &str, id: &str, user: &str) -> Option<(Option<Desktop>, b
     let graphical = uid != 0
         && name == user
         && matches!(kind, "x11" | "wayland")
-        && matches!(class, "user" | "user-light");
+        && matches!(class, "user" | "user-light")
+        && (!exclusive || value("State")? != "closing");
     Some((
         graphical.then(|| Desktop {
             id: id.into(),
@@ -319,14 +331,39 @@ mod tests {
     async fn app_selection_rejects_another_desktop_for_the_same_user() {
         let mut replies = [
             r#"[{"session":"c1"},{"session":"c2"}]"#.to_owned(),
-            desktop("c1"),
-            desktop("c2").replace("Active=yes", "Active=no"),
+            desktop("c1") + "State=active\n",
+            desktop("c2").replace("Active=yes", "Active=no") + "State=online\n",
         ]
         .into_iter();
         assert_eq!(
             select_desktop("desktop", true, |_| ready(replies.next())).await,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn app_selection_ignores_closing_desktops_but_rechecks_the_target() {
+        for state in ["active", "closing"] {
+            let mut replies = [
+                r#"[{"session":"c2"},{"session":"c4"}]"#.to_owned(),
+                desktop("c2").replace("Active=yes", "Active=no") + "State=closing\n",
+                desktop("c4") + "State=active\n",
+                desktop("c4") + &format!("State={state}\n"),
+            ]
+            .into_iter();
+            let selected = select_desktop("desktop", true, |argv| {
+                if argv.iter().any(|arg| arg == "show-session") {
+                    assert!(argv.iter().any(|arg| arg == "--property=State"));
+                }
+                ready(replies.next())
+            })
+            .await;
+            assert_eq!(
+                selected.map(|desktop| desktop.id),
+                (state == "active").then(|| "c4".to_owned())
+            );
+            assert!(replies.next().is_none());
+        }
     }
 
     #[tokio::test]
