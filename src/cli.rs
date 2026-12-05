@@ -531,6 +531,7 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
     }
     if !recovery
         && (current.service_unit != next.service_unit
+            || current.service_units != next.service_units
             || current.reboot_enabled != next.reboot_enabled
             || current.lock_user != next.lock_user
             || current.app_user != next.app_user
@@ -542,7 +543,7 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
         if next.app_user.is_some() && !crate::app::launcher_installed() {
             return Err("app launching requires gtk-launch, systemd-run and systemd-notify".into());
         }
-        if let Some(unit) = &next.service_unit {
+        for unit in next.restart_units() {
             let installed = Command::new(crate::ops::SYSTEMCTL)
                 .args([
                     "show",
@@ -554,7 +555,10 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
                 .output()
                 .is_ok_and(|output| output.status.success() && output.stdout == b"loaded\n");
             if !installed {
-                return Err("service_unit must name an installed system service".into());
+                return Err(format!(
+                    "{} must name an installed system service",
+                    unit.as_str()
+                ));
             }
         }
         print!("{}", recovery_grants(&next));
@@ -570,7 +574,7 @@ fn same_recovery_chat(current: &Config, next: &Config) -> bool {
 
 fn recovery_enabled(config: &Config) -> bool {
     config.reboot_enabled
-        || config.service_unit.is_some()
+        || !config.restart_units().is_empty()
         || config.lock_user.is_some()
         || config.app_user.is_some()
 }
@@ -582,7 +586,7 @@ fn recovery_grants(config: &Config) -> String {
         grants.push_str(&argv[3..].join(" "));
         grants.push('\n');
     };
-    if let Some(unit) = &config.service_unit {
+    for unit in config.restart_units() {
         append(crate::ops::restart_argv(unit));
     }
     if config.reboot_enabled {
@@ -738,6 +742,47 @@ mod tests {
             recovery_grants(&config),
             format!("{restart}arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n")
         );
+    }
+
+    #[test]
+    fn service_list_grants_and_changes_follow_recovery_policy() {
+        let suffix: u64 = OsRng.gen();
+        let dir = env::temp_dir().join(format!("arise-service-apply.{suffix}"));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let current = dir.join("current");
+        let next = dir.join("next");
+        let base = "host_label = 'lab'\nallowed_user_id = 1\nallowed_chat_id = 1\n";
+        fs::write(&current, format!("{base}service_unit = 'remote.service'")).unwrap();
+        fs::write(&next, format!("{base}service_units = ['remote.service']")).unwrap();
+        let check = || {
+            check_apply(
+                [current.as_path(), next.as_path()]
+                    .map(|p| p.display().to_string())
+                    .into_iter(),
+            )
+        };
+        assert!(check()
+            .unwrap_err()
+            .contains("requires `arise apply --recovery`"));
+        let config = Config::parse(&format!(
+            "{base}service_units = ['remote.service', 'worker@fallback.service']"
+        ))
+        .unwrap();
+        assert_eq!(
+            recovery_grants(&config),
+            concat!(
+                "arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- remote.service\n",
+                "arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- worker@fallback.service\n",
+            )
+        );
+        fs::copy(&next, &current).unwrap();
+        fs::write(
+            &next,
+            base.replace("allowed_chat_id = 1", "allowed_chat_id = 2"),
+        )
+        .unwrap();
+        assert!(check().unwrap_err().contains("disable recovery"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -20,6 +20,10 @@ LOCK = CONFIG + b"lock_user='desktop'\n"
 LOCK_GRANT = b"arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session\n"
 APP = CONFIG + b"app_user='desktop'\n[[apps]]\nlabel='Zen'\ndesktop_id='zen.desktop'\n"
 APP_GRANT = b"arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app zen.desktop\n"
+ONE_SERVICE = CONFIG + b"service_units=['remote.service']\n"
+TWO_SERVICES = CONFIG + b"service_units=['remote.service','worker@fallback.service']\n"
+REMOTE_GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- remote.service\n"
+WORKER_GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- worker@fallback.service\n"
 DAEMON = b"""#!/bin/sh
 [ "$1" = --check-apply ] || exit 99
 if [ "${4:-}" = --recovery ] && grep -q '^reboot_enabled=true$' "$3"; then
@@ -30,6 +34,12 @@ if [ "${4:-}" = --recovery ] && grep -q '^lock_user=' "$3"; then
 fi
 if [ "${4:-}" = --recovery ] && grep -q '^app_user=' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app zen.desktop'
+fi
+if [ "${4:-}" = --recovery ] && grep -q '^service_units=.*remote\\.service' "$3"; then
+    echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- remote.service'
+fi
+if [ "${4:-}" = --recovery ] && grep -q '^service_units=.*worker@fallback\\.service' "$3"; then
+    echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- worker@fallback.service'
 fi
 """
 
@@ -342,6 +352,19 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.grants.read_bytes(), APP_GRANT)
         self.deploy("recovery", CONFIG, TOKEN)
         self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.grants.read_bytes(), b"")
+
+    def test_service_list_grants_are_installed_restored_and_revoked(self):
+        self.setup_service()
+        self.deploy("recovery", TWO_SERVICES, TOKEN)
+        self.assertEqual(self.grants.read_bytes(), REMOTE_GRANT + WORKER_GRANT)
+        (self.base / "fail-restart").touch()
+        self.deploy("recovery", ONE_SERVICE, TOKEN, success=False)
+        self.assertEqual(self.config.read_bytes(), TWO_SERVICES)
+        self.assertEqual(self.grants.read_bytes(), REMOTE_GRANT + WORKER_GRANT)
+        self.deploy("recovery", ONE_SERVICE, TOKEN)
+        self.assertEqual(self.grants.read_bytes(), REMOTE_GRANT)
+        self.deploy("recovery", CONFIG, TOKEN)
         self.assertEqual(self.grants.read_bytes(), b"")
 
     def test_requires_loaded_exact_sudo_policy_and_restores_partial_apply(self):

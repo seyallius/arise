@@ -1,7 +1,7 @@
 //! Authorization first, then command parsing, replies, and the single pending reboot.
 
 use crate::{
-    config::Config,
+    config::{Config, ServiceUnit},
     ops::{self, HostOps, OpError},
     telegram::{Button, Callback, Transport, Update},
 };
@@ -11,12 +11,13 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_REPLY_CHARS: usize = 1_000;
+// Fits ten maximum-length unit names and their bounded states in /status.
+const MAX_REPLY_CHARS: usize = 3_600;
 const CODE_LEN: usize = 8;
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const FAILURE_LOG_WINDOW: Duration = Duration::from_secs(60);
 const FAILURE_LOGS_PER_WINDOW: u32 = 10;
-const APP_MENU_TTL: Duration = Duration::from_secs(60);
+const MENU_TTL: Duration = Duration::from_secs(60);
 
 // ---- Command parsing ----
 
@@ -88,13 +89,13 @@ struct PendingReboot {
     expires_at: Instant,
 }
 
-struct AppMenu {
+struct Menu {
     message_id: i64,
     expires_at: Instant,
-    selections: Vec<AppSelection>,
+    selections: Vec<Selection>,
 }
 
-struct AppSelection {
+struct Selection {
     token: String,
     used: bool,
 }
@@ -105,7 +106,8 @@ pub struct Dispatcher<O> {
     ops: O,
     started: Instant,
     pending: Option<PendingReboot>,
-    menu: Option<AppMenu>,
+    app_menu: Option<Menu>,
+    service_menu: Option<Menu>,
     failures: FailureLog,
 }
 
@@ -117,7 +119,8 @@ impl<O: HostOps> Dispatcher<O> {
             ops,
             started: Instant::now(),
             pending: None,
-            menu: None,
+            app_menu: None,
+            service_menu: None,
             failures: FailureLog::default(),
         }
     }
@@ -126,7 +129,7 @@ impl<O: HostOps> Dispatcher<O> {
         let update_id = update.update_id;
         if let Some(callback) = &update.callback {
             return self
-                .app_callback(transport, update_id, callback, now_unix)
+                .menu_callback(transport, update_id, callback, now_unix)
                 .await;
         }
         let text = match self.authorize(update, now_unix) {
@@ -210,7 +213,8 @@ impl<O: HostOps> Dispatcher<O> {
     fn help(&self) -> String {
         let service = match &self.config.service_unit {
             Some(unit) => format!("restart {}", unit.as_str()),
-            None => "disabled (not configured)".into(),
+            None if self.config.service_units.is_empty() => "disabled (not configured)".into(),
+            None => "choose a configured system service to restart".into(),
         };
         let reboot = if self.config.reboot_enabled {
             "request a reboot (needs /confirm)"
@@ -258,7 +262,7 @@ impl<O: HostOps> Dispatcher<O> {
                 "Boot time: unavailable".into(),
             ]),
         }
-        if let Some(unit) = &self.config.service_unit {
+        for unit in self.config.restart_units() {
             let state = self
                 .ops
                 .service_state(unit)
@@ -292,7 +296,6 @@ impl<O: HostOps> Dispatcher<O> {
     }
 
     async fn app_menu<T: Transport>(&mut self, t: &T, update_id: i64) {
-        self.menu = None;
         if self.config.apps.is_empty() {
             return self
                 .send(
@@ -304,53 +307,70 @@ impl<O: HostOps> Dispatcher<O> {
                 )
                 .await;
         }
-        let buttons: Vec<_> = self
-            .config
-            .apps
-            .iter()
-            .map(|app| Button {
-                text: app.label.clone(),
+        self.app_menu = None;
+        self.app_menu = self
+            .send_menu(
+                t,
+                update_id,
+                "app",
+                "Send the app you want to start",
+                self.config.apps.iter().map(|app| app.label.as_str()),
+            )
+            .await;
+    }
+
+    async fn send_menu<'a, T: Transport>(
+        &self,
+        t: &T,
+        update_id: i64,
+        action: &str,
+        prompt: &str,
+        labels: impl Iterator<Item = &'a str>,
+    ) -> Option<Menu> {
+        let buttons: Vec<_> = labels
+            .map(|label| Button {
+                text: label.to_owned(),
                 callback_data: format!("{:032x}", OsRng.gen::<u128>()),
             })
             .collect();
         let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
-        match t
-            .send_menu(chat_id, "Send the app you want to start", &buttons)
-            .await
-        {
+        match t.send_menu(chat_id, prompt, &buttons).await {
             Ok(message_id) => {
-                self.menu = Some(AppMenu {
+                let menu = Menu {
                     message_id,
                     selections: buttons
                         .into_iter()
-                        .map(|button| AppSelection {
+                        .map(|button| Selection {
                             token: button.callback_data,
                             used: false,
                         })
                         .collect(),
-                    expires_at: Instant::now() + APP_MENU_TTL,
-                });
+                    expires_at: Instant::now() + MENU_TTL,
+                };
                 info!(
-                    action = "app",
+                    action,
                     update_id,
                     user_id,
                     chat_id,
                     outcome = "prompted",
                     "handled"
                 );
+                Some(menu)
             }
-            Err(error) => warn!(
-                action = "app",
-                update_id,
-                user_id,
-                chat_id,
-                ?error,
-                "menu not sent"
-            ),
+            Err(error) => {
+                warn!(action, update_id, user_id, chat_id, ?error, "menu not sent");
+                None
+            }
         }
     }
 
-    async fn app_callback<T: Transport>(&mut self, t: &T, update_id: i64, cb: &Callback, now: i64) {
+    async fn menu_callback<T: Transport>(
+        &mut self,
+        t: &T,
+        update_id: i64,
+        cb: &Callback,
+        now: i64,
+    ) {
         let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
         let Some(message) = &cb.message else { return };
         if cb.from.is_bot
@@ -360,26 +380,43 @@ impl<O: HostOps> Dispatcher<O> {
         {
             return;
         }
+        let matches = |menu: &Menu| menu.message_id == message.message_id;
+        let (menu, action, kind, requesting) =
+            if let Some(menu) = self.service_menu.as_mut().filter(|menu| matches(menu)) {
+                (
+                    Some(menu),
+                    "restart_service",
+                    "service",
+                    "Requesting service restart…",
+                )
+            } else {
+                (
+                    self.app_menu.as_mut().filter(|menu| matches(menu)),
+                    "app",
+                    "app",
+                    "Requesting app launch…",
+                )
+            };
         let selected = (|| {
-            let menu = self
-                .menu
-                .as_mut()
-                .filter(|menu| menu.message_id == message.message_id)
-                .ok_or("This app menu is no longer active. Send /app.")?;
+            let menu = menu.ok_or_else(|| {
+                "This menu is no longer active. Send /app or /restart_service.".to_owned()
+            })?;
             if Instant::now() >= menu.expires_at {
-                return Err("This app menu has expired. Send /app.");
+                return Err(format!("This {kind} menu has expired. Send /{action}."));
             }
             if !message.fresh(now) {
-                return Err("This app menu is no longer active. Send /app.");
+                return Err(format!(
+                    "This {kind} menu is no longer active. Send /{action}."
+                ));
             }
             let (index, selection) = menu
                 .selections
                 .iter_mut()
                 .enumerate()
                 .find(|(_, selection)| cb.data.as_deref() == Some(selection.token.as_str()))
-                .ok_or("This app button is invalid. Send /app.")?;
+                .ok_or_else(|| format!("This {kind} button is invalid. Send /{action}."))?;
             if selection.used {
-                return Err("This app button has already been used.");
+                return Err(format!("This {kind} button has already been used."));
             }
             selection.used = true;
             Ok(index)
@@ -387,19 +424,24 @@ impl<O: HostOps> Dispatcher<O> {
         let index = match selected {
             Ok(index) => index,
             Err(text) => {
-                let _ = t.answer_callback(&cb.id, text).await;
+                let _ = t.answer_callback(&cb.id, &text).await;
                 return;
             }
         };
-        if let Err(error) = t.answer_callback(&cb.id, "Requesting app launch…").await {
+        if let Err(error) = t.answer_callback(&cb.id, requesting).await {
             warn!(
-                action = "app",
+                action,
                 update_id,
                 user_id,
                 chat_id,
                 ?error,
                 "callback not acknowledged"
             );
+        }
+        if action == "restart_service" {
+            return self
+                .restart_unit(t, update_id, &self.config.service_units[index])
+                .await;
         }
         let argv = ops::app_argv(&self.config.apps[index].desktop_id);
         let (outcome, text) = match self.ops.run_mutation(&argv).await {
@@ -414,19 +456,34 @@ impl<O: HostOps> Dispatcher<O> {
     }
 
     async fn restart_service<T: Transport>(&mut self, t: &T, update_id: i64) {
-        let Some(unit) = self.config.service_unit.clone() else {
-            return self
-                .send(
+        if let Some(unit) = &self.config.service_unit {
+            self.restart_unit(t, update_id, unit).await;
+        } else if self.config.service_units.is_empty() {
+            self.send(
+                t,
+                "restart_service",
+                update_id,
+                "disabled",
+                "Service restart is disabled on this host.",
+            )
+            .await;
+        } else {
+            self.service_menu = None;
+            self.service_menu = self
+                .send_menu(
                     t,
-                    "restart_service",
                     update_id,
-                    "disabled",
-                    "Service restart is disabled on this host.",
+                    "restart_service",
+                    "Choose the service you want to restart",
+                    self.config.service_units.iter().map(ServiceUnit::as_str),
                 )
                 .await;
-        };
+        }
+    }
+
+    async fn restart_unit<T: Transport>(&self, t: &T, update_id: i64, unit: &ServiceUnit) {
         let name = unit.as_str();
-        let (outcome, text) = match self.ops.run_mutation(&ops::restart_argv(&unit)).await {
+        let (outcome, text) = match self.ops.run_mutation(&ops::restart_argv(unit)).await {
             Ok(()) => ("restarted", format!("Restarted {name}.")),
             Err(OpError::TimedOut) => (
                 "timeout",
@@ -941,7 +998,7 @@ mod tests {
         }
         assert_eq!(t.answers.lock().unwrap().len(), 4);
         assert!(d.ops.mutations().is_empty());
-        tokio::time::advance(APP_MENU_TTL - Duration::from_secs(1)).await;
+        tokio::time::advance(MENU_TTL - Duration::from_secs(1)).await;
         let callback = |id| click(id, USER, CHAT, "private", 2, NOW, current);
         t.push(Ok(vec![callback(9), callback(9), callback(10)]));
         let updates = telegram::poll(&t, &mut Cursor::default(), &mut Backoff::default())
@@ -994,6 +1051,83 @@ mod tests {
                 "This app menu has expired. Send /app."
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restart_menu_and_app_menu_are_independent() {
+        let t = FakeTelegram::default();
+        let mut d = dispatcher(
+            "service_units = ['remote.service', 'worker@fallback.service']\n\
+             app_user = 'desktop'\n[[apps]]\nlabel = 'Zen'\ndesktop_id = 'zen.desktop'",
+        );
+        assert!(say(&mut d, &t, "/help")
+            .await
+            .contains("choose a configured"));
+        let status = say(&mut d, &t, "/status").await;
+        assert!(status.contains("Service remote.service: active"));
+        assert!(status.contains("Service worker@fallback.service: active"));
+        say(&mut d, &t, "/restart-service").await;
+        say(&mut d, &t, "/app").await;
+        say(&mut d, &t, "/restart_service").await;
+        assert!(d.ops.mutations().is_empty());
+        let menus = t.menus.lock().unwrap().clone();
+        assert_eq!(menus[2][1].text, "worker@fallback.service");
+        assert_ne!(menus[2][1].callback_data, menus[2][1].text);
+        let click = |user, chat, kind, message_id, data: &str| {
+            Update::from_value(json!({"update_id": 1, "callback_query": {
+                "id": "test-callback", "from": {"id": user, "is_bot": false}, "data": data,
+                "message": {"message_id": message_id, "date": NOW, "chat": {"id": chat, "type": kind}},
+            }})).unwrap()
+        };
+        let service = &menus[2][1].callback_data;
+        for u in [
+            click(USER + 1, CHAT, "private", 3, service),
+            click(USER, CHAT + 1, "private", 3, service),
+            click(USER, CHAT, "group", 3, service),
+        ] {
+            d.handle(&t, &u, NOW).await;
+        }
+        assert!(t.answers.lock().unwrap().is_empty());
+        for u in [
+            click(USER, CHAT, "private", 1, &menus[0][1].callback_data),
+            click(USER, CHAT, "private", 3, &menus[1][0].callback_data),
+            click(USER, CHAT, "private", 3, "remote.service"),
+        ] {
+            d.handle(&t, &u, NOW).await;
+        }
+        assert_eq!(t.answers.lock().unwrap().len(), 3);
+        assert!(d.ops.mutations().is_empty());
+        d.handle(
+            &t,
+            &click(USER, CHAT, "private", 2, &menus[1][0].callback_data),
+            NOW,
+        )
+        .await;
+        tokio::time::advance(MENU_TTL - Duration::from_secs(1)).await;
+        d.ops.mutation_result = Err(OpError::TimedOut);
+        for _ in 0..2 {
+            d.handle(&t, &click(USER, CHAT, "private", 3, service), NOW)
+                .await;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        d.handle(
+            &t,
+            &click(USER, CHAT, "private", 3, &menus[2][0].callback_data),
+            NOW,
+        )
+        .await;
+        assert_eq!(
+            d.ops.mutations(),
+            [
+                ops::app_argv("zen.desktop"),
+                ops::restart_argv(&ServiceUnit::parse("worker@fallback.service").unwrap())
+            ]
+        );
+
+        let mut single = dispatcher("service_units = ['remote.service']");
+        say(&mut single, &t, "/restart_service").await;
+        assert_eq!(t.menus.lock().unwrap()[3].len(), 1);
+        assert!(single.ops.mutations().is_empty());
     }
 
     #[tokio::test]
