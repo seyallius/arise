@@ -30,7 +30,7 @@ with `cargo install --list` (using the same install root). Then replace it using
 | `/start`, `/help` | List commands and which actions are enabled |
 | `/status` | Host label, daemon version and uptime, OS uptime, boot time, and the configured service state |
 | `/uptime` | OS uptime from `/proc/uptime` |
-| `/restart_service` (or `/restart-service`) | Restart the one configured system service |
+| `/restart_service` (or `/restart-service`) | Choose a configured system service to restart, or immediately restart the legacy single service |
 | `/lock` | Ask logind to lock the configured account's unique active local graphical session |
 | `/app` | Offer single-use buttons for configured desktop apps |
 | `/restart` | Request a reboot. The reply contains a one-time `/confirm CODE` that expires after `confirmation_ttl_secs` |
@@ -87,8 +87,18 @@ and recovery grants.
 For `arise apply --recovery`, the CLI validates the full sudoers policy, confirms it includes
 the managed file, and compares the daemon account's effective `sudo -l` permissions to the selected exact commands without
 executing them. If this check is unavailable or finds additional grants, apply fails. Use
-the same command after removing `service_unit` or `lock_user`, or setting `reboot_enabled = false`, to revoke
-the corresponding grant. Disable recovery before changing the paired user or chat.
+the same command after removing a unit from `service_units`, removing `service_unit` or
+`lock_user`, or setting `reboot_enabled = false`, to revoke the corresponding grants.
+Disable recovery before changing the paired user or chat.
+
+To find candidate system units locally on the host, run
+`systemctl list-unit-files --type=service` and check the exact name with
+`systemctl show --property=LoadState --value -- example.service` (`loaded`).
+Explicitly list only the 1–10 unique services you intend to allow in `service_units`.
+Each button in the latest `/restart_service` menu can be used once within 60 seconds,
+even when the list has only one entry. `/status` reports each configured unit.
+The legacy `service_unit` setting restarts immediately. Set at most one of the two keys,
+and omit both to disable restarts. Apply all grant changes with `arise apply --recovery`.
 
 A service in a user session (for example a per-user remote desktop) is not a system service and needs a separate design.
 
@@ -247,7 +257,7 @@ Check each of these:
 - [ ] It still answers after you log out of the desktop and with your VPN disconnected.
 - [ ] `/status` and `/uptime` answer from the authorized account. Messages from another account or a group get no reply.
 - [ ] Block outbound traffic to Telegram (for example with a firewall rule) and check that the logs show retries. Restore it, and `/status` answers again.
-- [ ] `/restart_service` restarts the configured unit.
+- [ ] `/restart_service` offers only configured units and restarts the selected one (or immediately restarts the legacy single unit).
 - [ ] With `/lock` enabled and the configured account at the local desktop, verify that `/lock` locks that session; with the account logged out, verify that the request fails.
 - [ ] With `/app` enabled on the approved host, verify a configured app opens on the active desktop, the same menu cannot launch twice, and logout prevents launch.
 - [ ] `/restart`, then `/confirm CODE`, reboots the host. `/status` afterwards shows a new boot time.
