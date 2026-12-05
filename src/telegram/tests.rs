@@ -54,8 +54,8 @@ fn cursor_sorts_dedups_and_clears() {
 
 #[test]
 fn odd_updates_parse_without_message() {
-    let u = Update::from_value(json!({ "update_id": 9, "message": { "unexpected": true } }))
-        .unwrap();
+    let u =
+        Update::from_value(json!({ "update_id": 9, "message": { "unexpected": true } })).unwrap();
     assert!(u.message.is_none());
     assert!(Update::from_value(json!({ "message": {} })).is_none());
 }

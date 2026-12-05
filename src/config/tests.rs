@@ -23,8 +23,7 @@ fn grouped_settings_match_legacy_settings_in_order() {
     assert_eq!(grouped.service_unit, legacy.service_unit);
     assert_eq!(grouped.service_units, legacy.service_units);
 
-    let grouped =
-        Config::parse(&format!("{BASE}[systemd]\nservice_unit = 'ssh.service'")).unwrap();
+    let grouped = Config::parse(&format!("{BASE}[systemd]\nservice_unit = 'ssh.service'")).unwrap();
     assert_eq!(
         grouped.service_unit,
         Some(ServiceUnit::parse("ssh.service").unwrap())

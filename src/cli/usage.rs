@@ -1,7 +1,5 @@
 //! Help text for the local commands.
 
-use super::*;
-
 const ROOT_HELP: &str = "\
 arise — Linux recovery agent controlled from a private Telegram chat
 

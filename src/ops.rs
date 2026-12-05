@@ -42,16 +42,9 @@ pub fn lock_argv() -> Vec<String> {
 }
 
 pub fn app_argv(desktop_id: &str) -> Vec<String> {
-    [
-        SUDO,
-        "-n",
-        "--",
-        ARISE_BIN,
-        APP_HELPER,
-        desktop_id,
-    ]
-    .map(String::from)
-    .to_vec()
+    [SUDO, "-n", "--", ARISE_BIN, APP_HELPER, desktop_id]
+        .map(String::from)
+        .to_vec()
 }
 
 pub trait HostOps {

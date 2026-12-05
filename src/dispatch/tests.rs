@@ -246,7 +246,8 @@ async fn app_buttons_are_single_use_until_the_latest_menus_original_deadline() {
         Update::from_value(json!({"update_id": id, "callback_query": {
             "id": "test-callback", "from": {"id": user, "is_bot": false}, "data": data,
             "message": {"message_id": message_id, "date": date, "chat": {"id": chat, "type": kind}},
-        }})).unwrap()
+        }}))
+        .unwrap()
     };
     for u in [
         click(2, USER + 1, CHAT, "private", 2, NOW, current),
@@ -345,7 +346,8 @@ async fn restart_menu_and_app_menu_are_independent() {
         Update::from_value(json!({"update_id": 1, "callback_query": {
             "id": "test-callback", "from": {"id": user, "is_bot": false}, "data": data,
             "message": {"message_id": message_id, "date": NOW, "chat": {"id": chat, "type": kind}},
-        }})).unwrap()
+        }}))
+        .unwrap()
     };
     let service = &menus[2][1].callback_data;
     for u in [
