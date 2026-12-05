@@ -41,7 +41,7 @@ If Cargo reports an existing `arise` executable, see [upgrading from a local bui
 
 Edit `~/.arise/arise.toml` using the [sample config](packaging/arise.toml.sample), then run `~/.cargo/bin/arise apply`. To enable recovery actions, set `service_unit` for `/restart_service`, `reboot_enabled = true` for confirmed reboots, or `lock_user` to your Linux desktop account for `/lock`, then run `~/.cargo/bin/arise apply --recovery`. `/lock` requests a lock only when that account has a unique active local graphical session. Remove `lock_user` and apply with `--recovery` to revoke the grant.
 
-For `/app`, set `app_user` and list the installed desktop entries to offer (for example, GoLand and Zen in the [sample config](packaging/arise.toml.sample)). Apply with `--recovery`, then send `/app` and tap one button within 60 seconds. The desktop account must already be logged in locally. See [desktop apps](OPERATIONS.md#desktop-apps) for prerequisites and revocation.
+For `/app`, set `app_user` and list the installed desktop entries to offer (for example, GoLand and Zen in the [sample config](packaging/arise.toml.sample)). Apply with `--recovery`, then send `/app`. Each button in the latest menu can be used once within 60 seconds of the menu being sent. The desktop account must already be logged in locally. See [desktop apps](OPERATIONS.md#desktop-apps) for prerequisites and revocation.
 
 See the [operator guide](OPERATIONS.md) for permissions, token rotation, legacy installs, and rollback. If the bot doesn’t reply, start with [troubleshooting](OPERATIONS.md#troubleshooting).
 

@@ -32,7 +32,7 @@ with `cargo install --list` (using the same install root). Then replace it using
 | `/uptime` | OS uptime from `/proc/uptime` |
 | `/restart_service` (or `/restart-service`) | Restart the one configured system service |
 | `/lock` | Ask logind to lock the configured account's unique active local graphical session |
-| `/app` | Offer a single-use menu of configured desktop apps |
+| `/app` | Offer single-use buttons for configured desktop apps |
 | `/restart` | Request a reboot. The reply contains a one-time `/confirm CODE` that expires after `confirmation_ttl_secs` |
 | `/confirm CODE` | Confirm the pending reboot |
 | `/cancel` | Cancel the pending reboot |
@@ -135,9 +135,10 @@ process or a newly activated service with its own environment. Likewise,
 single-instance apps can hand off to an existing process. Arise cannot
 retarget those processes or guarantee where their windows appear.
 
-Run `arise apply --recovery`, send `/app`, and tap a button in the latest menu
-within 60 seconds. Only one selection is accepted per menu. The account needs
-one graphical session, active and local; another graphical session for the
+Run `arise apply --recovery`, then send `/app`. Each button in the latest menu
+can be used once within 60 seconds of the menu being sent. Tapping a button
+does not extend the deadline, and sending `/app` again replaces the menu. The
+account needs one graphical session, active and local; another graphical session for the
 same account makes the user manager's display ambiguous. A successful response
 means GTK accepted the launch request; it does not verify a window appeared.
 Remove individual `[[apps]]` entries to revoke their grants, or remove

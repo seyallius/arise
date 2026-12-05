@@ -17,7 +17,7 @@ The operator sometimes gets a black remote-desktop session even though the VPN a
 | /uptime | OS uptime from Linux /proc/uptime. Report read or parse failures safely. |
 | /restart_service, /restart-service | Restart the one approved system service. Use the underscore spelling in help and any Telegram command menu. |
 | /lock | Request a screen lock for the configured Linux desktop account. No arguments or reboot confirmation. |
-| /app | Send “Send the app you want to start” with one inline button per configured app. Launch at most one app from the latest menu. |
+| /app | Send “Send the app you want to start” with one single-use inline button per configured app. |
 | /restart | Request full system reboot. Reply with the host label, expiration and the exact /confirm command. |
 | /confirm CODE | Confirm the active reboot request. |
 | /cancel | Clear the active reboot request and reply with the outcome. |
@@ -28,7 +28,7 @@ Use at most one kaomoji, in the help reply, on its own line.
 
 Authorize before parsing or replying. Require an original text message or an app-menu callback in a private chat and exact matches for both sender and chat IDs using signed 64-bit values. Ignore missing or bot senders, forwarded or edited command messages, channel posts and unsupported updates. Ignore command messages older than 120 seconds or more than 30 seconds in the future. Document the synchronized-clock requirement. Use sanitized structured journald logs with action, authorized origin IDs, update ID and outcome. Rate-limit repeated failures. Keep tokens, token-bearing URLs, confirmation codes, callback data, chat text, raw HTTP errors and subprocess output out of logs and replies.
 
-Bind `/app` buttons to an accepted menu message and independent random opaque tokens. Expire the menu after 60 monotonic seconds, invalidate it on replacement or process exit, and consume the entire menu before a launch. Acknowledge authorized callbacks, including rejected selections; never use their data as command arguments.
+Bind `/app` buttons to an accepted menu message and independent random opaque tokens. Expire the menu 60 monotonic seconds after acceptance and invalidate it on replacement or process exit. Consume only the selected button before a launch attempt, without extending the menu deadline. Acknowledge authorized callbacks, including rejected selections; never use their data as command arguments.
 
 Maintain one pending reboot in memory using a monotonic expiry and fresh cryptographically random code tied to sender and chat. Allow 15–120 seconds, default 60. A new request invalidates the previous code. Activate the request only after Telegram accepts the prompt. Failed matches leave it pending. Cancel, expiry and process exit invalidate it. Consume a valid confirmation before any side effect. Attempt a short Telegram reply that the reboot is being requested, then invoke the reboot once even if the reply send fails. If execution fails and the daemon is still running, report a sanitized failure. A timeout may mean the request was accepted. Never auto-retry a mutation. A successful reboot request does not verify desktop recovery.
 
