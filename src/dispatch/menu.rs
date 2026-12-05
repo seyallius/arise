@@ -167,14 +167,18 @@ impl<O: HostOps> Dispatcher<O> {
 
     async fn launch_app<T: Transport>(&self, t: &T, update_id: i64, index: usize) {
         let argv = ops::app_argv(&self.config.apps[index].desktop_id);
-        let (outcome, text) = match self.ops.run_mutation(&argv).await {
-            Ok(()) => ("requested", "App launch requested."),
-            Err(OpError::TimedOut) => (
-                "timeout",
-                "App launch timed out; it may still have been requested.",
-            ),
-            Err(_) => ("failed", "Could not request app launch."),
+        let work = async {
+            match self.ops.run_mutation(&argv).await {
+                Ok(()) => ("requested", "App launch requested.".to_owned()),
+                Err(OpError::TimedOut) => (
+                    "timeout",
+                    "App launch timed out; it may still have been requested.".to_owned(),
+                ),
+                Err(_) => ("failed", "Could not request app launch.".to_owned()),
+            }
         };
-        self.send(t, "app", update_id, outcome, text).await;
+        let progress = format!("Starting {}…", self.config.apps[index].label);
+        self.reply_with_progress(t, "app", update_id, &progress, work)
+            .await;
     }
 }

@@ -224,15 +224,19 @@ mod tests {
             }
         }
 
-        async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), ApiError> {
+        async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, ApiError> {
             assert_eq!(self.step.replace(3), 2);
             assert_eq!(chat_id, 8_000_000_002);
             assert_eq!(text, "lab-01: arise is ready.");
             if self.fail_send {
                 Err(ApiError::Transient("transport"))
             } else {
-                Ok(())
+                Ok(1)
             }
+        }
+
+        async fn edit_message(&self, _: i64, _: i64, _: &str) -> Result<(), ApiError> {
+            unreachable!("startup must never edit messages")
         }
 
         async fn send_menu(

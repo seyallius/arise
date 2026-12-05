@@ -15,6 +15,8 @@ pub struct FakeTelegram {
     pub menus: Mutex<Vec<Vec<Button>>>,
     pub answers: Mutex<Vec<String>>,
     pub fail_sends: Mutex<bool>,
+    pub edits: Mutex<Vec<String>>,
+    pub fail_edits: Mutex<bool>,
 }
 
 impl FakeTelegram {
@@ -53,11 +55,26 @@ impl Transport for FakeTelegram {
             .unwrap_or(Ok(Vec::new()))
     }
 
-    async fn send_message(&self, _chat_id: i64, text: &str) -> Result<(), ApiError> {
+    async fn send_message(&self, _chat_id: i64, text: &str) -> Result<i64, ApiError> {
         if *self.fail_sends.lock().unwrap() {
             return Err(ApiError::Transient("transport"));
         }
-        self.sent.lock().unwrap().push(text.to_owned());
+        let mut sent = self.sent.lock().unwrap();
+        sent.push(text.to_owned());
+        Ok(sent.len() as i64)
+    }
+
+    async fn edit_message(
+        &self,
+        _chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> Result<(), ApiError> {
+        if *self.fail_edits.lock().unwrap() {
+            return Err(ApiError::Transient("transport"));
+        }
+        self.sent.lock().unwrap()[message_id as usize - 1] = text.to_owned();
+        self.edits.lock().unwrap().push(text.to_owned());
         Ok(())
     }
 

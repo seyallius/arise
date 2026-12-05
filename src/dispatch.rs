@@ -6,7 +6,7 @@ use crate::{
     telegram::{Button, Callback, Transport, Update},
 };
 use rand::{rngs::OsRng, Rng};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
@@ -275,19 +275,22 @@ impl<O: HostOps> Dispatcher<O> {
     }
 
     async fn lock<T: Transport>(&self, t: &T, update_id: i64) {
-        let (outcome, text) = if self.config.lock_user.is_none() {
-            ("disabled", "Desktop lock is disabled on this host.")
-        } else {
+        if self.config.lock_user.is_none() {
+            let text = "Desktop lock is disabled on this host.";
+            return self.send(t, "lock", update_id, "disabled", text).await;
+        }
+        let work = async {
             match self.ops.run_mutation(&ops::lock_argv()).await {
-                Ok(()) => ("requested", "Desktop lock requested."),
+                Ok(()) => ("requested", "Desktop lock requested.".to_owned()),
                 Err(OpError::TimedOut) => (
                     "timeout",
-                    "Desktop lock timed out; it may still have been requested.",
+                    "Desktop lock timed out; it may still have been requested.".to_owned(),
                 ),
-                Err(_) => ("failed", "Could not request desktop lock."),
+                Err(_) => ("failed", "Could not request desktop lock.".to_owned()),
             }
         };
-        self.send(t, "lock", update_id, outcome, text).await;
+        self.reply_with_progress(t, "lock", update_id, "Locking the desktop…", work)
+            .await;
     }
 
     async fn restart_service<T: Transport>(&mut self, t: &T, update_id: i64) {
@@ -318,15 +321,18 @@ impl<O: HostOps> Dispatcher<O> {
 
     async fn restart_unit<T: Transport>(&self, t: &T, update_id: i64, unit: &ServiceUnit) {
         let name = unit.as_str();
-        let (outcome, text) = match self.ops.run_mutation(&ops::restart_argv(unit)).await {
-            Ok(()) => ("restarted", format!("Restarted {name}.")),
-            Err(OpError::TimedOut) => (
-                "timeout",
-                format!("Restart of {name} timed out; it may still have been applied."),
-            ),
-            Err(_) => ("failed", format!("Restart of {name} failed.")),
+        let work = async {
+            match self.ops.run_mutation(&ops::restart_argv(unit)).await {
+                Ok(()) => ("restarted", format!("Restarted {name}.")),
+                Err(OpError::TimedOut) => (
+                    "timeout",
+                    format!("Restart of {name} timed out; it may still have been applied."),
+                ),
+                Err(_) => ("failed", format!("Restart of {name} failed.")),
+            }
         };
-        self.send(t, "restart_service", update_id, outcome, &text)
+        let progress = format!("Restarting {name}…");
+        self.reply_with_progress(t, "restart_service", update_id, &progress, work)
             .await;
     }
 
@@ -441,6 +447,28 @@ impl<O: HostOps> Dispatcher<O> {
         }
     }
 
+    /// Sends a progress message, runs the work, then edits the message into the result.
+    /// Falls back to a new message when there is no progress message or the edit fails.
+    async fn reply_with_progress<T: Transport>(
+        &self,
+        t: &T,
+        action: &'static str,
+        update_id: i64,
+        progress: &str,
+        work: impl Future<Output = (&'static str, String)>,
+    ) {
+        let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
+        let id = t.send_message(chat_id, &bounded(progress)).await.ok();
+        let (outcome, text) = work.await;
+        if let Some(id) = id {
+            if t.edit_message(chat_id, id, &bounded(&text)).await.is_ok() {
+                info!(action, update_id, user_id, chat_id, outcome, "handled");
+                return;
+            }
+        }
+        self.send(t, action, update_id, outcome, &text).await;
+    }
+
     async fn send<T: Transport>(
         &self,
         t: &T,
@@ -463,7 +491,7 @@ impl<O: HostOps> Dispatcher<O> {
     ) -> bool {
         let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
         match t.send_message(chat_id, &bounded(text)).await {
-            Ok(()) => {
+            Ok(_) => {
                 info!(action, update_id, user_id, chat_id, outcome, "handled");
                 true
             }

@@ -592,3 +592,23 @@ fn formatting_helpers() {
     assert!(codes_equal("ABCD2345", "abcd2345") && !codes_equal("ABCD2345", "ABCD234"));
     assert!(new_code().bytes().all(|b| CODE_ALPHABET.contains(&b)));
 }
+
+#[tokio::test]
+async fn slow_mutation_edits_progress_or_falls_back_to_a_new_message() {
+    let mut d = dispatcher("service_unit = \"xrdp.service\"");
+    let t = FakeTelegram::default();
+    assert_eq!(
+        say(&mut d, &t, "/restart_service").await,
+        "Restarted xrdp.service."
+    );
+    assert_eq!(*t.edits.lock().unwrap(), ["Restarted xrdp.service."]);
+    assert_eq!(d.ops.mutations().len(), 1);
+
+    *t.fail_edits.lock().unwrap() = true;
+    assert_eq!(
+        say(&mut d, &t, "/restart_service").await,
+        "Restarting xrdp.service…\nRestarted xrdp.service."
+    );
+    assert_eq!(t.edits.lock().unwrap().len(), 1);
+    assert_eq!(d.ops.mutations().len(), 2);
+}

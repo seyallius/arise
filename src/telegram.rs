@@ -170,7 +170,9 @@ pub trait Transport {
         offset: Option<i64>,
         timeout_secs: u64,
     ) -> Result<Vec<Update>, ApiError>;
-    async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), ApiError>;
+    async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, ApiError>;
+    async fn edit_message(&self, chat_id: i64, message_id: i64, text: &str)
+        -> Result<(), ApiError>;
     async fn send_menu(
         &self,
         chat_id: i64,
@@ -272,9 +274,23 @@ impl Transport for HttpTransport {
             .ok_or(ApiError::Transient("invalid response"))
     }
 
-    async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), ApiError> {
+    async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, ApiError> {
         let body = json!({ "chat_id": chat_id, "text": text });
-        let _: IgnoredAny = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
+        let message: SentMessage = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
+        (message.message_id > 0)
+            .then_some(message.message_id)
+            .ok_or(ApiError::Rejected)
+    }
+
+    async fn edit_message(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+    ) -> Result<(), ApiError> {
+        let body = json!({ "chat_id": chat_id, "message_id": message_id, "text": text });
+        let call = self.call("editMessageText", body, REQUEST_DEADLINE);
+        let _: IgnoredAny = call.await?;
         Ok(())
     }
 
@@ -287,10 +303,6 @@ impl Transport for HttpTransport {
         let rows: Vec<_> = buttons.iter().map(|button| [button]).collect();
         let body =
             json!({ "chat_id": chat_id, "text": text, "reply_markup": {"inline_keyboard": rows} });
-        #[derive(Deserialize)]
-        struct SentMessage {
-            message_id: i64,
-        }
         let message: SentMessage = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
         (message.message_id > 0)
             .then_some(message.message_id)
@@ -304,6 +316,11 @@ impl Transport for HttpTransport {
             .await?;
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+struct SentMessage {
+    message_id: i64,
 }
 
 #[derive(Deserialize)]
