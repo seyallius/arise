@@ -11,6 +11,11 @@ keywords = ["linux", "systemd", "telegram", "recovery"]
 categories = ["command-line-utilities"]
 include = ["/src/**", "/packaging/**", "/tests/deploy.py", "/Cargo.lock", "/README.md", "/OPERATIONS.md", "/LICENSE"]
 
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/arise-linux-x86_64.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "arise-linux-x86_64/{ bin }{ binary-ext }"
+
 [[bin]]
 name = "arise"
 path = "src/main.rs"

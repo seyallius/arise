@@ -5,14 +5,19 @@ update, and apply through your user-local `arise` (by default `~/.cargo/bin/aris
 
 ## Installation alternatives
 
-- **Prebuilt binary:** Download `arise-linux-x86_64.tar.gz` from
+- **Cargo Binstall:** `cargo binstall --strategies crate-meta-data arise-recovery` downloads
+  the GitHub release binary on x86_64 GNU/Linux, using metadata published from v0.2.1 onward.
+  If the release archive is unavailable, the command fails without compiling. Use the source
+  install below or retry once the archive is published. Then run setup or `update` from
+  the new user-local `arise` as described in the README.
+- **Manual download:** Download `arise-linux-x86_64.tar.gz` from
   [GitHub Releases](https://github.com/seyallius/arise/releases) and extract it with
   `tar -xzf arise-linux-x86_64.tar.gz`. Run `./arise-linux-x86_64/arise` from the directory
   where you extracted it. For updates, run the newer extracted executable with `update`.
   The archive targets x86_64 systemd Linux with glibc 2.35 or later (Ubuntu 22.04 or later,
   or Debian 12 or later).
-- **Source build:** From a trusted checkout, run `cargo install --path . --locked`.
-  The registry package is `arise-recovery`; both installs provide the `arise` executable.
+- **Source build:** With Rust 1.88+, run `cargo install arise-recovery --locked` from crates.io
+  or `cargo install --path . --locked` from a trusted checkout. Both install the `arise` executable.
 - **Custom install location:** Replace `~/.cargo/bin/arise` in the examples with the path
   to your user-local executable.
 

@@ -11,17 +11,17 @@ For local CLI help, run `arise --help` or `arise help COMMAND`.
 ## First setup
 
 1. In Telegram, send `/newbot` to **@BotFather** and keep the token for a dedicated bot for this host.
-2. On Ubuntu or Debian with systemd, install the `arise` executable from crates.io with Rust 1.88+, then run it as your regular user:
+2. On x86_64 Linux with systemd and glibc 2.35 or later (Ubuntu 22.04+ or Debian 12+), use [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) to install the prebuilt `arise` executable, then run it as your regular user:
 
    ```sh
-   cargo install arise-recovery --locked
+   cargo binstall --strategies crate-meta-data arise-recovery
    ~/.cargo/bin/arise
    ```
 
 3. Keep other polling clients stopped. Enter the token at the hidden prompt, choose a host label, then send the CLI’s challenge in the bot’s private chat. Setup gets your user and chat IDs from that message.
 4. Approve administrator sudo access when prompted to install, start, and enable `arise.service` at boot. Send `/status` and `/help`. Recovery actions start disabled.
 
-Releases target Linux x86_64; native Windows is unsupported. See [installation alternatives](OPERATIONS.md#installation-alternatives) for the prebuilt binary, source installs, and custom paths.
+To build from crates.io with Rust 1.88+, use `cargo install arise-recovery --locked` instead. See [installation alternatives](OPERATIONS.md#installation-alternatives) for manual downloads and custom paths. Native Windows is unsupported.
 
 ## Enable at boot
 
@@ -29,10 +29,10 @@ Setup enables and starts `arise.service`. To re-enable an existing managed insta
 
 ## Update
 
-Install the new Cargo copy and run `update` from that copy:
+Install the new user-local copy with your chosen installation method, then run `update` from that copy:
 
 ```sh
-cargo install arise-recovery --locked
+cargo binstall --strategies crate-meta-data arise-recovery
 ~/.cargo/bin/arise update
 ```
 
