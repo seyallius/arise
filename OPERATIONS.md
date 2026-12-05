@@ -32,11 +32,12 @@ with `cargo install --list` (using the same install root). Then replace it using
 | `/uptime` | OS uptime from `/proc/uptime` |
 | `/restart_service` (or `/restart-service`) | Restart the one configured system service |
 | `/lock` | Ask logind to lock the configured account's unique active local graphical session |
+| `/app` | Offer a single-use menu of configured desktop apps |
 | `/restart` | Request a reboot. The reply contains a one-time `/confirm CODE` that expires after `confirmation_ttl_secs` |
 | `/confirm CODE` | Confirm the pending reboot |
 | `/cancel` | Cancel the pending reboot |
 
-The bot replies only to original text messages from the configured user in the configured private chat. It silently drops rejected updates, including messages older than 120 seconds or more than 30 seconds in the future. **The host clock must be synchronized** (systemd-timesyncd or chrony), or valid messages may be dropped.
+The bot handles original text commands and app-menu button presses from the configured user in the configured private chat. It drops commands older than 120 seconds or more than 30 seconds in the future. **The host clock must be synchronized** (systemd-timesyncd or chrony), or valid messages may be dropped.
 
 An optional `@botname` suffix must match this bot's name; commands addressed to another bot get no reply. For authorized messages, a recognized command with missing or extra arguments gets a usage reply. An unknown command gets a hint to send `/help`.
 
@@ -99,6 +100,48 @@ arguments. The root helper reads the installed `/etc/arise/arise.toml` and uses 
 `/lock` takes no arguments and does not require confirmation. If the account does not have
 exactly one active local X11 or Wayland user session on a seat, the helper fails. A successful
 reply means logind accepted the request; the desktop must support and honor the lock signal.
+
+### Desktop apps
+
+Set `app_user` to the local desktop login and add one `[[apps]]` table per button
+(up to ten). Put top-level settings above the first table:
+
+```toml
+app_user = "desktop-user"
+
+[[apps]]
+label = "GoLand"
+desktop_id = "jetbrains-goland.desktop"
+
+[[apps]]
+label = "Zen"
+desktop_id = "app.zen_browser.zen.desktop"
+```
+
+Use the desktop IDs installed on your host; package and Toolbox IDs can differ.
+Check the `.desktop` files under the account's `~/.local/share/applications`,
+`/usr/share/applications`, or the Flatpak export directories. The desktop must
+provide `gtk-launch` (Ubuntu: `libgtk-3-bin`) and systemd 250 or later. The
+user manager must have the desktop environment imported (`DISPLAY` and any
+needed `XAUTHORITY` on X11, `WAYLAND_DISPLAY` on Wayland, plus any required
+`XDG_DATA_DIRS`). Check `systemctl --user show-environment` locally in that account.
+
+Arise pins GTK to the selected session's backend and removes the other
+backend's display variables. On Wayland, choose apps that support native
+Wayland. For predictable display targeting, use desktop entries that launch
+their `Exec` command directly. Entries with `DBusActivatable=true` send an
+activation request on the user's session bus: the target can be an existing
+process or a newly activated service with its own environment. Likewise,
+single-instance apps can hand off to an existing process. Arise cannot
+retarget those processes or guarantee where their windows appear.
+
+Run `arise apply --recovery`, send `/app`, and tap a button in the latest menu
+within 60 seconds. Only one selection is accepted per menu. The account needs
+one graphical session, active and local; another graphical session for the
+same account makes the user manager's display ambiguous. A successful response
+means GTK accepted the launch request; it does not verify a window appeared.
+Remove individual `[[apps]]` entries to revoke their grants, or remove
+`app_user` and all entries to disable the command, then apply with `--recovery`.
 
 ## Update behavior and legacy installs
 
@@ -205,6 +248,7 @@ Check each of these:
 - [ ] Block outbound traffic to Telegram (for example with a firewall rule) and check that the logs show retries. Restore it, and `/status` answers again.
 - [ ] `/restart_service` restarts the configured unit.
 - [ ] With `/lock` enabled and the configured account at the local desktop, verify that `/lock` locks that session; with the account logged out, verify that the request fails.
+- [ ] With `/app` enabled on the approved host, verify a configured app opens on the active desktop, the same menu cannot launch twice, and logout prevents launch.
 - [ ] `/restart`, then `/confirm CODE`, reboots the host. `/status` afterwards shows a new boot time.
 
 Live deployment and any real reboot are for an authorized operator. Automated tests use fakes and never restart or reboot anything.
