@@ -145,55 +145,15 @@ pub async fn run(
     };
 
     let uid = operator_uid()?;
+    if mode == "export" {
+        export_journal(&operator_dir()?, uid).await?;
+        println!("Saved ~/.arise/arise.log.");
+        return Ok(());
+    }
     let (config, token) = if matches!(mode, "enable" | "update" | "update-restart") {
         (String::new(), String::new())
     } else {
-        let dir = operator_dir()?;
-        if mode == "export" {
-            let mut command = tokio::process::Command::new("/usr/bin/sudo");
-            command.args([
-                "--",
-                "/usr/bin/journalctl",
-                "--unit=arise.service",
-                "--lines=1000",
-                "--no-pager",
-                "--quiet",
-            ]);
-            export_logs(&dir, uid, command).await?;
-            println!("Saved ~/.arise/arise.log.");
-            return Ok(());
-        }
-        if mode == "setup" {
-            if [
-                "/etc/arise",
-                "/etc/systemd/system/arise.service",
-                "/usr/local/bin/arise",
-                "/usr/local/bin/arised",
-            ]
-            .iter()
-            .any(|path| fs::symlink_metadata(path).is_ok())
-            {
-                return Err(
-                    "system deployment already exists; use `arise update` for a complete installation or see the README for partial setup recovery".into(),
-                );
-            }
-            if matches!(fs::symlink_metadata(&dir), Err(error) if error.kind() == io::ErrorKind::NotFound)
-            {
-                first_setup(&dir).await?;
-            }
-        }
-        let meta = fs::symlink_metadata(&dir).map_err(|_| "cannot open ~/.arise")?;
-        if !private_operator_dir(&meta, uid) {
-            return Err("~/.arise must be your own directory with mode 0700".into());
-        }
-        let config = local_file(&dir.join(CONFIG_FILE), uid, MAX_CONFIG)?;
-        let token = local_file(&dir.join(TOKEN_FILE), uid, MAX_TOKEN)?;
-        let parsed = Config::parse(&config).map_err(|_| "invalid ~/.arise/arise.toml")?;
-        if mode == "setup" && recovery_enabled(&parsed) {
-            return Err("first setup requires recovery actions to be disabled".into());
-        }
-        BotToken::new(&token)?;
-        (config, token)
+        load_operator_settings(mode, uid).await?
     };
 
     deploy(mode, &config, &token)?;
@@ -201,6 +161,60 @@ pub async fn run(
         "setup" | "enable" => println!("arise is enabled at boot and running. Send /status in your paired chat once startup completes."),
         "update" | "update-restart" => println!("arise was updated."),
         _ => println!("arise settings were applied."),
+    }
+    Ok(())
+}
+
+async fn export_journal(dir: &Path, uid: u32) -> Result<(), String> {
+    let mut command = tokio::process::Command::new("/usr/bin/sudo");
+    command.args([
+        "--",
+        "/usr/bin/journalctl",
+        "--unit=arise.service",
+        "--lines=1000",
+        "--no-pager",
+        "--quiet",
+    ]);
+    export_logs(dir, uid, command).await
+}
+
+/// Returns the validated `(config, token)` texts from `~/.arise`, pairing first on initial setup.
+async fn load_operator_settings(mode: &str, uid: u32) -> Result<(String, String), String> {
+    let dir = operator_dir()?;
+    if mode == "setup" {
+        reject_existing_deployment()?;
+        if matches!(fs::symlink_metadata(&dir), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        {
+            first_setup(&dir).await?;
+        }
+    }
+    let meta = fs::symlink_metadata(&dir).map_err(|_| "cannot open ~/.arise")?;
+    if !private_operator_dir(&meta, uid) {
+        return Err("~/.arise must be your own directory with mode 0700".into());
+    }
+    let config = local_file(&dir.join(CONFIG_FILE), uid, MAX_CONFIG)?;
+    let token = local_file(&dir.join(TOKEN_FILE), uid, MAX_TOKEN)?;
+    let parsed = Config::parse(&config).map_err(|_| "invalid ~/.arise/arise.toml")?;
+    if mode == "setup" && recovery_enabled(&parsed) {
+        return Err("first setup requires recovery actions to be disabled".into());
+    }
+    BotToken::new(&token)?;
+    Ok((config, token))
+}
+
+fn reject_existing_deployment() -> Result<(), String> {
+    let exists = [
+        "/etc/arise",
+        "/etc/systemd/system/arise.service",
+        "/usr/local/bin/arise",
+        "/usr/local/bin/arised",
+    ]
+    .iter()
+    .any(|path| fs::symlink_metadata(path).is_ok());
+    if exists {
+        return Err(
+            "system deployment already exists; use `arise update` for a complete installation or see the README for partial setup recovery".into(),
+        );
     }
     Ok(())
 }

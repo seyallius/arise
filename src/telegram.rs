@@ -21,8 +21,6 @@ const MAX_RETRY_AFTER_SECS: u64 = 3_600;
 const MAX_AGE_SECS: i64 = 120;
 const MAX_FUTURE_SECS: i64 = 30;
 
-// ---- Public types ----
-
 /// One update; unsupported or malformed payloads can still advance the cursor.
 #[derive(Debug)]
 pub struct Update {
@@ -182,8 +180,6 @@ pub trait Transport {
     async fn answer_callback(&self, id: &str, text: &str) -> Result<(), ApiError>;
 }
 
-// ---- HTTP transport ----
-
 pub struct HttpTransport {
     client: reqwest::Client,
     token: BotToken,
@@ -222,25 +218,29 @@ impl HttpTransport {
             .bytes()
             .await
             .map_err(|_| ApiError::Transient("transport"))?;
-        let http_ok = (200..300).contains(&status);
-        match serde_json::from_slice::<Envelope<T>>(&bytes) {
-            Ok(Envelope {
-                ok: true,
-                result: Some(result),
-                ..
-            }) if http_ok => Ok(result),
-            Ok(Envelope {
-                ok: false,
-                error_code,
-                parameters,
-                ..
-            }) => Err(classify(
-                error_code.unwrap_or(status),
-                parameters.and_then(|p| p.retry_after),
-            )),
-            _ if http_ok => Err(ApiError::Transient("invalid response")),
-            _ => Err(classify(status, None)),
-        }
+        decode_response(status, &bytes)
+    }
+}
+
+fn decode_response<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Result<T, ApiError> {
+    let http_ok = (200..300).contains(&status);
+    match serde_json::from_slice::<Envelope<T>>(bytes) {
+        Ok(Envelope {
+            ok: true,
+            result: Some(result),
+            ..
+        }) if http_ok => Ok(result),
+        Ok(Envelope {
+            ok: false,
+            error_code,
+            parameters,
+            ..
+        }) => Err(classify(
+            error_code.unwrap_or(status),
+            parameters.and_then(|p| p.retry_after),
+        )),
+        _ if http_ok => Err(ApiError::Transient("invalid response")),
+        _ => Err(classify(status, None)),
     }
 }
 
@@ -338,8 +338,6 @@ fn classify(status: u16, retry_after: Option<u64>) -> ApiError {
     }
 }
 
-// ---- Retry rules ----
-
 /// Capped exponential backoff with jitter; reset after any successful call.
 #[derive(Debug, Default)]
 pub struct Backoff {
@@ -398,8 +396,6 @@ pub async fn bot_username<T: Transport>(
         }
     }
 }
-
-// ---- Cursor, drain and polling ----
 
 /// Next offset plus the high-water mark used to skip duplicates.
 #[derive(Debug, Default)]

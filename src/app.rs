@@ -78,30 +78,9 @@ pub async fn launch(user: &str, session_id: &str, id: &str) -> Result<(), String
         return Err(FAILED.into());
     }
     if session.kind == "x11" {
-        let display = env::var("DISPLAY")
-            .ok()
-            .filter(|display| display.starts_with(':'))
-            .ok_or(FAILED)?;
-        let expected = loginctl(lock::args(&[
-            "--property=Display",
-            "--value",
-            "show-session",
-            "--",
-            session_id,
-        ]))
-        .await
-        .ok_or(FAILED)?;
-        if !expected.trim().is_empty() && display.split('.').next() != Some(expected.trim()) {
-            return Err(FAILED.into());
-        }
+        check_x11_display(session_id).await?;
     } else {
-        let runtime = PathBuf::from(format!("/run/user/{uid}"));
-        let display = PathBuf::from(env::var_os("WAYLAND_DISPLAY").ok_or(FAILED)?);
-        if env::var_os("XDG_RUNTIME_DIR").as_deref() != Some(runtime.as_os_str())
-            || !fs::metadata(runtime.join(display)).is_ok_and(|meta| meta.file_type().is_socket())
-        {
-            return Err(FAILED.into());
-        }
+        check_wayland_socket(uid)?;
     }
 
     success(gtk_command(&session.kind, id))
@@ -110,6 +89,37 @@ pub async fn launch(user: &str, session_id: &str, id: &str) -> Result<(), String
     let mut notify = Command::new(SYSTEMD_NOTIFY);
     notify.arg("--ready");
     success(notify).await.ok_or_else(|| FAILED.into())
+}
+
+async fn check_x11_display(session_id: &str) -> Result<(), String> {
+    let display = env::var("DISPLAY")
+        .ok()
+        .filter(|display| display.starts_with(':'))
+        .ok_or(FAILED)?;
+    let expected = loginctl(lock::args(&[
+        "--property=Display",
+        "--value",
+        "show-session",
+        "--",
+        session_id,
+    ]))
+    .await
+    .ok_or(FAILED)?;
+    if !expected.trim().is_empty() && display.split('.').next() != Some(expected.trim()) {
+        return Err(FAILED.into());
+    }
+    Ok(())
+}
+
+fn check_wayland_socket(uid: u32) -> Result<(), String> {
+    let runtime = PathBuf::from(format!("/run/user/{uid}"));
+    let display = PathBuf::from(env::var_os("WAYLAND_DISPLAY").ok_or(FAILED)?);
+    if env::var_os("XDG_RUNTIME_DIR").as_deref() != Some(runtime.as_os_str())
+        || !fs::metadata(runtime.join(display)).is_ok_and(|meta| meta.file_type().is_socket())
+    {
+        return Err(FAILED.into());
+    }
+    Ok(())
 }
 
 fn gtk_command(kind: &str, id: &str) -> Command {

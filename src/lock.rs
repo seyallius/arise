@@ -158,11 +158,7 @@ where
     let mut graphical_count = 0;
     for session in &sessions {
         let id = session.session.as_str();
-        if id.is_empty()
-            || id.len() > 64
-            || matches!(id, "auto" | "self")
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric())
-        {
+        if !is_plain_session_id(id) {
             return None;
         }
         let properties = loginctl(show(id)).await?;
@@ -185,6 +181,14 @@ where
         exclusive,
     )?;
     (active_local && rechecked.as_ref() == Some(&selected)).then_some(selected)
+}
+
+/// Rejects ids that loginctl could read as an option or an alias such as "self".
+fn is_plain_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !matches!(id, "auto" | "self")
+        && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 fn desktop(

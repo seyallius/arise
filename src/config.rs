@@ -64,24 +64,8 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut raw: RawConfig =
             toml::from_str(text).map_err(|e| format!("invalid config: {e}"))?;
-        if let Some(systemd) = raw.systemd.take() {
-            if raw.service_unit.is_some() || raw.service_units.is_some() {
-                return Err("configure service settings at the top level or in [systemd]".into());
-            }
-            raw.service_unit = systemd.service_unit;
-            raw.service_units = systemd.service_units;
-        }
-        let apps = match raw.apps {
-            Some(RawApps::Grouped(apps)) => {
-                if raw.app_user.is_some() {
-                    return Err("configure the app user at the top level or in [apps]".into());
-                }
-                raw.app_user = Some(apps.user);
-                apps.entries
-            }
-            Some(RawApps::Legacy(apps)) => apps,
-            None => Vec::new(),
-        };
+        merge_systemd_table(&mut raw)?;
+        let apps = take_apps(&mut raw)?;
         validate_label(&raw.host_label)?;
         if !TTL_RANGE_SECS.contains(&raw.confirmation_ttl_secs) {
             return Err(format!(
@@ -95,24 +79,7 @@ impl Config {
             .as_deref()
             .map(ServiceUnit::parse)
             .transpose()?;
-        let mut service_units = Vec::new();
-        if let Some(names) = raw.service_units {
-            if service_unit.is_some() {
-                return Err("configure only one of service_unit and service_units".into());
-            }
-            if !(1..=MAX_SERVICE_UNITS).contains(&names.len()) {
-                return Err(format!(
-                    "service_units must contain 1-{MAX_SERVICE_UNITS} units"
-                ));
-            }
-            for name in names {
-                let unit = ServiceUnit::parse(&name)?;
-                if service_units.contains(&unit) {
-                    return Err("service_units must contain unique units".into());
-                }
-                service_units.push(unit);
-            }
-        }
+        let service_units = parse_service_units(raw.service_units, service_unit.is_some())?;
         for (field, user) in [("lock_user", &raw.lock_user), ("app_user", &raw.app_user)] {
             if user.as_deref().is_some_and(|name| !valid_account(name)) {
                 return Err(format!("{field} must be a literal non-root desktop account (lowercase letters, digits, _ or -; starts with a letter or _)"));
@@ -121,16 +88,7 @@ impl Config {
         if raw.app_user.is_some() == apps.is_empty() || apps.len() > 10 {
             return Err("configure an app user together with 1-10 apps".into());
         }
-        for (index, app) in apps.iter().enumerate() {
-            validate_label(&app.label).map_err(|_| "invalid app label")?;
-            if !valid_desktop_id(&app.desktop_id)
-                || apps[..index]
-                    .iter()
-                    .any(|other| other.desktop_id == app.desktop_id || other.label == app.label)
-            {
-                return Err("apps must have unique labels and literal .desktop IDs".into());
-            }
-        }
+        validate_apps(&apps)?;
         Ok(Self {
             host_label: raw.host_label,
             allowed_user_id: raw.allowed_user_id,
@@ -197,6 +155,73 @@ struct GroupedApps {
 pub struct App {
     pub label: String,
     pub desktop_id: String,
+}
+
+fn merge_systemd_table(raw: &mut RawConfig) -> Result<(), String> {
+    let Some(systemd) = raw.systemd.take() else {
+        return Ok(());
+    };
+    if raw.service_unit.is_some() || raw.service_units.is_some() {
+        return Err("configure service settings at the top level or in [systemd]".into());
+    }
+    raw.service_unit = systemd.service_unit;
+    raw.service_units = systemd.service_units;
+    Ok(())
+}
+
+/// Accepts both the grouped `[apps]` table and the legacy top-level app list.
+fn take_apps(raw: &mut RawConfig) -> Result<Vec<App>, String> {
+    match raw.apps.take() {
+        Some(RawApps::Grouped(apps)) => {
+            if raw.app_user.is_some() {
+                return Err("configure the app user at the top level or in [apps]".into());
+            }
+            raw.app_user = Some(apps.user);
+            Ok(apps.entries)
+        }
+        Some(RawApps::Legacy(apps)) => Ok(apps),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn parse_service_units(
+    names: Option<Vec<String>>,
+    has_legacy_unit: bool,
+) -> Result<Vec<ServiceUnit>, String> {
+    let Some(names) = names else {
+        return Ok(Vec::new());
+    };
+    if has_legacy_unit {
+        return Err("configure only one of service_unit and service_units".into());
+    }
+    if !(1..=MAX_SERVICE_UNITS).contains(&names.len()) {
+        return Err(format!(
+            "service_units must contain 1-{MAX_SERVICE_UNITS} units"
+        ));
+    }
+    let mut units = Vec::new();
+    for name in names {
+        let unit = ServiceUnit::parse(&name)?;
+        if units.contains(&unit) {
+            return Err("service_units must contain unique units".into());
+        }
+        units.push(unit);
+    }
+    Ok(units)
+}
+
+fn validate_apps(apps: &[App]) -> Result<(), String> {
+    for (index, app) in apps.iter().enumerate() {
+        validate_label(&app.label).map_err(|_| "invalid app label")?;
+        if !valid_desktop_id(&app.desktop_id)
+            || apps[..index]
+                .iter()
+                .any(|other| other.desktop_id == app.desktop_id || other.label == app.label)
+        {
+            return Err("apps must have unique labels and literal .desktop IDs".into());
+        }
+    }
+    Ok(())
 }
 
 fn valid_account(name: &str) -> bool {

@@ -19,8 +19,6 @@ const FAILURE_LOG_WINDOW: Duration = Duration::from_secs(60);
 const FAILURE_LOGS_PER_WINDOW: u32 = 10;
 const MENU_TTL: Duration = Duration::from_secs(60);
 
-// ---- Command parsing ----
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
@@ -79,8 +77,6 @@ pub fn parse(text: &str, bot_username: &str) -> Parsed {
         Parsed::Usage(usage)
     }
 }
-
-// ---- Dispatcher ----
 
 struct PendingReboot {
     code: String,
@@ -187,27 +183,31 @@ impl<O: HostOps> Dispatcher<O> {
                 self.send(t, "status", update_id, "ok", &self.status(now_unix).await)
                     .await
             }
-            Command::Uptime => {
-                let text = match self.ops.os_uptime().await {
-                    Ok(up) => format!("OS uptime: {}", fmt_duration(up)),
-                    Err(_) => "OS uptime is unavailable (cannot read /proc/uptime).".into(),
-                };
-                self.send(t, "uptime", update_id, "ok", &text).await;
-            }
+            Command::Uptime => self.uptime(t, update_id).await,
             Command::RestartService => self.restart_service(t, update_id).await,
             Command::Lock => self.lock(t, update_id).await,
             Command::App => self.app_menu(t, update_id).await,
             Command::Restart => self.request_reboot(t, update_id).await,
             Command::Confirm(code) => self.confirm(t, update_id, &code).await,
-            Command::Cancel => {
-                self.expire_pending();
-                let (outcome, text) = match self.pending.take() {
-                    Some(_) => ("cancelled", "Reboot request cancelled."),
-                    None => ("no_pending", "There’s no active reboot request."),
-                };
-                self.send(t, "cancel", update_id, outcome, text).await;
-            }
+            Command::Cancel => self.cancel_reboot(t, update_id).await,
         }
+    }
+
+    async fn uptime<T: Transport>(&self, t: &T, update_id: i64) {
+        let text = match self.ops.os_uptime().await {
+            Ok(up) => format!("OS uptime: {}", fmt_duration(up)),
+            Err(_) => "OS uptime is unavailable (cannot read /proc/uptime).".into(),
+        };
+        self.send(t, "uptime", update_id, "ok", &text).await;
+    }
+
+    async fn cancel_reboot<T: Transport>(&mut self, t: &T, update_id: i64) {
+        self.expire_pending();
+        let (outcome, text) = match self.pending.take() {
+            Some(_) => ("cancelled", "Reboot request cancelled."),
+            None => ("no_pending", "There’s no active reboot request."),
+        };
+        self.send(t, "cancel", update_id, outcome, text).await;
     }
 
     fn help(&self) -> String {
@@ -443,6 +443,10 @@ impl<O: HostOps> Dispatcher<O> {
                 .restart_unit(t, update_id, &self.config.service_units[index])
                 .await;
         }
+        self.launch_app(t, update_id, index).await;
+    }
+
+    async fn launch_app<T: Transport>(&self, t: &T, update_id: i64, index: usize) {
         let argv = ops::app_argv(&self.config.apps[index].desktop_id);
         let (outcome, text) = match self.ops.run_mutation(&argv).await {
             Ok(()) => ("requested", "App launch requested."),
@@ -668,8 +672,6 @@ impl FailureLog {
         self.count <= FAILURE_LOGS_PER_WINDOW
     }
 }
-
-// ---- Helpers ----
 
 fn new_code() -> String {
     (0..CODE_LEN)
