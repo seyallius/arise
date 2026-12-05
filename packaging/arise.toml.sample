@@ -8,30 +8,29 @@ host_label = "workstation-01"
 allowed_user_id = 123456789
 allowed_chat_id = 123456789
 
-# Optional: choose 1-10 unique installed system services for the /restart_service menu.
-# service_units = ["xrdp.service", "ssh.service"]
-# Alternatively, the legacy single setting restarts immediately. Set at most one key.
-# service_unit = "xrdp.service"
-# Omit both to disable. Use arise apply --recovery to change these settings.
-
 # Optional: the Linux account whose active local graphical session /lock may lock.
 # Omit to disable desktop lock. Use arise apply --recovery to change this setting.
 # lock_user = "desktop-user"
-
-# Optional /app: set the local desktop login and list its installed desktop entry IDs.
-# Apply with `arise apply --recovery`. Remove app_user and all [[apps]] to disable.
-# app_user = "desktop-user"
-#
-# [[apps]]
-# label = "GoLand"
-# desktop_id = "jetbrains-goland.desktop"
-#
-# [[apps]]
-# label = "Zen"
-# desktop_id = "app.zen_browser.zen.desktop"
 
 # Optional: allow /restart (full reboot, needs /confirm). Default false.
 reboot_enabled = false
 
 # Optional: seconds a reboot confirmation stays valid (15-120). Default 60.
 confirmation_ttl_secs = 60
+
+# Keep top-level settings above the optional tables below.
+
+# Optional: choose 1-10 unique installed system services for the /restart_service menu.
+# Omit this table to disable. Use arise apply --recovery to change these settings.
+# [systemd]
+# service_units = ["xrdp.service", "ssh.service"]
+# Alternatively, use service_unit = "xrdp.service" for an immediate restart.
+
+# Optional /app: set the local desktop login and list its installed desktop entry IDs
+# in button order. Apply with arise apply --recovery. Remove the table to disable.
+# [apps]
+# user = "desktop-user"
+# entries = [
+#     { label = "GoLand", desktop_id = "jetbrains-goland.desktop" },
+#     { label = "Zen", desktop_id = "app.zen_browser.zen.desktop" },
+# ]

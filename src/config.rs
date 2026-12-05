@@ -62,7 +62,26 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let raw: RawConfig = toml::from_str(text).map_err(|e| format!("invalid config: {e}"))?;
+        let mut raw: RawConfig =
+            toml::from_str(text).map_err(|e| format!("invalid config: {e}"))?;
+        if let Some(systemd) = raw.systemd.take() {
+            if raw.service_unit.is_some() || raw.service_units.is_some() {
+                return Err("configure service settings at the top level or in [systemd]".into());
+            }
+            raw.service_unit = systemd.service_unit;
+            raw.service_units = systemd.service_units;
+        }
+        let apps = match raw.apps {
+            Some(RawApps::Grouped(apps)) => {
+                if raw.app_user.is_some() {
+                    return Err("configure the app user at the top level or in [apps]".into());
+                }
+                raw.app_user = Some(apps.user);
+                apps.entries
+            }
+            Some(RawApps::Legacy(apps)) => apps,
+            None => Vec::new(),
+        };
         validate_label(&raw.host_label)?;
         if !TTL_RANGE_SECS.contains(&raw.confirmation_ttl_secs) {
             return Err(format!(
@@ -99,13 +118,13 @@ impl Config {
                 return Err(format!("{field} must be a literal non-root desktop account (lowercase letters, digits, _ or -; starts with a letter or _)"));
             }
         }
-        if raw.app_user.is_some() == raw.apps.is_empty() || raw.apps.len() > 10 {
-            return Err("configure app_user together with 1-10 apps".into());
+        if raw.app_user.is_some() == apps.is_empty() || apps.len() > 10 {
+            return Err("configure an app user together with 1-10 apps".into());
         }
-        for (index, app) in raw.apps.iter().enumerate() {
+        for (index, app) in apps.iter().enumerate() {
             validate_label(&app.label).map_err(|_| "invalid app label")?;
             if !valid_desktop_id(&app.desktop_id)
-                || raw.apps[..index]
+                || apps[..index]
                     .iter()
                     .any(|other| other.desktop_id == app.desktop_id || other.label == app.label)
             {
@@ -120,7 +139,7 @@ impl Config {
             service_units,
             lock_user: raw.lock_user,
             app_user: raw.app_user,
-            apps: raw.apps,
+            apps,
             reboot_enabled: raw.reboot_enabled,
             confirmation_ttl: Duration::from_secs(raw.confirmation_ttl_secs),
         })
@@ -142,14 +161,35 @@ struct RawConfig {
     allowed_chat_id: i64,
     service_unit: Option<String>,
     service_units: Option<Vec<String>>,
+    systemd: Option<RawSystemd>,
     lock_user: Option<String>,
     app_user: Option<String>,
-    #[serde(default)]
-    apps: Vec<App>,
+    apps: Option<RawApps>,
     #[serde(default)]
     reboot_enabled: bool,
     #[serde(default = "default_ttl_secs")]
     confirmation_ttl_secs: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSystemd {
+    service_unit: Option<String>,
+    service_units: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawApps {
+    Grouped(GroupedApps),
+    Legacy(Vec<App>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupedApps {
+    user: String,
+    entries: Vec<App>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -201,6 +241,54 @@ mod tests {
     use super::*;
 
     const BASE: &str = "host_label = \"lab-01\"\nallowed_user_id = 42\nallowed_chat_id = 42\n";
+
+    #[test]
+    fn grouped_settings_match_legacy_settings_in_order() {
+        let legacy = Config::parse(&format!(
+            "{BASE}app_user = 'desktop'\n\
+             service_units = ['xrdp.service', 'ssh.service']\n\
+             [[apps]]\nlabel = 'Zen'\ndesktop_id = 'zen.desktop'\n\
+             [[apps]]\nlabel = 'Editor'\ndesktop_id = 'editor.desktop'"
+        ))
+        .unwrap();
+        let grouped = Config::parse(&format!(
+            "{BASE}[systemd]\nservice_units = ['xrdp.service', 'ssh.service']\n\
+             [apps]\nuser = 'desktop'\nentries = [\n\
+             {{ label = 'Zen', desktop_id = 'zen.desktop' }},\n\
+             {{ label = 'Editor', desktop_id = 'editor.desktop' }},\n]"
+        ))
+        .unwrap();
+        assert_eq!(grouped.app_user, legacy.app_user);
+        assert_eq!(grouped.apps, legacy.apps);
+        assert_eq!(grouped.service_unit, legacy.service_unit);
+        assert_eq!(grouped.service_units, legacy.service_units);
+
+        let grouped =
+            Config::parse(&format!("{BASE}[systemd]\nservice_unit = 'ssh.service'")).unwrap();
+        assert_eq!(
+            grouped.service_unit,
+            Some(ServiceUnit::parse("ssh.service").unwrap())
+        );
+        assert!(grouped.service_units.is_empty());
+    }
+
+    #[test]
+    fn grouped_settings_reject_conflicts_and_unknown_fields() {
+        for invalid in [
+            "service_unit = 'ssh.service'\n[systemd]\nservice_unit = 'ssh.service'",
+            "service_units = ['ssh.service']\n[systemd]\nservice_unit = 'ssh.service'",
+            "[systemd]\nservice_unit = 'ssh.service'\nservice_units = ['ssh.service']",
+            "[systemd]\nunits = ['ssh.service']",
+            "[systemd]\nservice_units = []",
+            "app_user = 'desktop'\n[apps]\nuser = 'desktop'\nentries = [{ label = 'Zen', desktop_id = 'zen.desktop' }]",
+            "[apps]\nuser = 'desktop'\nentries = [{ label = 'Zen', desktop_id = 'zen.desktop' }]\n[[apps]]",
+            "[apps]\nuser = 'desktop'\napp_user = 'desktop'\nentries = [{ label = 'Zen', desktop_id = 'zen.desktop' }]",
+            "[apps]\nuser = 'desktop'\nentries = [{ label = 'Zen', desktop_id = 'zen.desktop', args = [] }]",
+            "[apps]\nuser = 'desktop'\nentries = []",
+        ] {
+            assert!(Config::parse(&format!("{BASE}{invalid}")).is_err(), "accepted {invalid}");
+        }
+    }
 
     #[test]
     fn service_list_is_bounded_unique_literal_and_exclusive() {

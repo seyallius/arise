@@ -753,7 +753,11 @@ mod tests {
         let next = dir.join("next");
         let base = "host_label = 'lab'\nallowed_user_id = 1\nallowed_chat_id = 1\n";
         fs::write(&current, format!("{base}service_unit = 'remote.service'")).unwrap();
-        fs::write(&next, format!("{base}service_units = ['remote.service']")).unwrap();
+        fs::write(
+            &next,
+            format!("{base}[systemd]\nservice_units = ['remote.service']"),
+        )
+        .unwrap();
         let check = || {
             check_apply(
                 [current.as_path(), next.as_path()]
@@ -764,8 +768,14 @@ mod tests {
         assert!(check()
             .unwrap_err()
             .contains("requires `arise apply --recovery`"));
+        fs::write(
+            &current,
+            format!("{base}service_units = ['remote.service']"),
+        )
+        .unwrap();
+        assert!(check().is_ok());
         let config = Config::parse(&format!(
-            "{base}service_units = ['remote.service', 'worker@fallback.service']"
+            "{base}[systemd]\nservice_units = ['remote.service', 'worker@fallback.service']"
         ))
         .unwrap();
         assert_eq!(
