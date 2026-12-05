@@ -19,7 +19,7 @@ visudo -cf <rendered sudoers>                    # where available
 
 Use focused modules with simple seams so tests can run on fakes:
 
-- `config`: strict TOML (`deny_unknown_fields`), validation of the label and unit name.
+- `config`: strict TOML (`deny_unknown_fields`), normalization of grouped `[apps]` and `[systemd]` settings and their legacy forms, validation of labels and unit names.
 - `telegram`: transport and polling (getUpdates, drain, offset, backoff). Put it behind a trait so tests can use a fake queue.
 - `dispatch`: authorization, then command parsing, then replies and the pending-reboot state.
 - `ops`: Linux operations (`/proc/uptime`, `systemctl show`, privileged argv). Put it behind a trait so tests can use fake host actions.

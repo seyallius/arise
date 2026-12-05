@@ -4,7 +4,7 @@
 #   visudo -cf arise.sudoers && install -o root -g root -m 0440 arise.sudoers /etc/sudoers.d/arise
 # Exact command matches only; no globs. Arguments must match what arise daemon spawns.
 
-# service_unit or service_units set: /restart_service (one rule per unit)
+# [systemd] service_unit or service_units: /restart_service (one rule per unit)
 arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- @SERVICE_UNIT@
 
 # reboot_enabled = true: /restart + /confirm
@@ -13,5 +13,5 @@ arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
 # lock_user set: /lock
 arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session
 
-# app_user and apps set: /app (one line per selected desktop ID)
+# [apps] user and entries: /app (one line per selected desktop ID)
 arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app @DESKTOP_ID@

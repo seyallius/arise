@@ -94,11 +94,18 @@ Disable recovery before changing the paired user or chat.
 To find candidate system units locally on the host, run
 `systemctl list-unit-files --type=service` and check the exact name with
 `systemctl show --property=LoadState --value -- example.service` (`loaded`).
-Explicitly list only the 1–10 unique services you intend to allow in `service_units`.
+Explicitly list only the 1–10 unique services you intend to allow in `[systemd]`:
+
+```toml
+[systemd]
+service_units = ["xrdp.service", "ssh.service"]
+```
+
 Each button in the latest `/restart_service` menu can be used once within 60 seconds,
 even when the list has only one entry. `/status` reports each configured unit.
-The legacy `service_unit` setting restarts immediately. Set at most one of the two keys,
-and omit both to disable restarts. Apply all grant changes with `arise apply --recovery`.
+Use `service_unit` for an immediate restart. Set at most one of the two keys,
+and omit both to disable restarts. Existing top-level service keys still work;
+do not combine them with `[systemd]`. Apply all grant changes with `arise apply --recovery`.
 
 A service in a user session (for example a per-user remote desktop) is not a system service and needs a separate design.
 
@@ -113,20 +120,20 @@ reply means logind accepted the request; the desktop must support and honor the 
 
 ### Desktop apps
 
-Set `app_user` to the local desktop login and add one `[[apps]]` table per button
-(up to ten). Put top-level settings above the first table:
+In `[apps]`, set `user` to the local desktop login and add 1–10 `entries` in button
+order. Put top-level settings above the first table:
 
 ```toml
-app_user = "desktop-user"
-
-[[apps]]
-label = "GoLand"
-desktop_id = "jetbrains-goland.desktop"
-
-[[apps]]
-label = "Zen"
-desktop_id = "app.zen_browser.zen.desktop"
+[apps]
+user = "desktop-user"
+entries = [
+    { label = "GoLand", desktop_id = "jetbrains-goland.desktop" },
+    { label = "Zen", desktop_id = "app.zen_browser.zen.desktop" },
+]
 ```
+
+Existing top-level `app_user` and `[[apps]]` arrays of tables still work as an
+alternative to `[apps]`.
 
 Use the desktop IDs installed on your host; package and Toolbox IDs can differ.
 Check the `.desktop` files under the account's `~/.local/share/applications`,
@@ -151,8 +158,9 @@ does not extend the deadline, and sending `/app` again replaces the menu. The
 account needs one graphical session, active and local; another graphical session for the
 same account makes the user manager's display ambiguous. A successful response
 means GTK accepted the launch request; it does not verify a window appeared.
-Remove individual `[[apps]]` entries to revoke their grants, or remove
-`app_user` and all entries to disable the command, then apply with `--recovery`.
+Remove individual entries to revoke their grants, or remove `[apps]` entirely
+(legacy syntax: remove `app_user` and all `[[apps]]` entries) to disable the command,
+then apply with `--recovery`.
 
 ## Update behavior and legacy installs
 
