@@ -103,3 +103,36 @@ async fn poll_keeps_cursor_on_errors_and_stops_on_bad_token() {
     let offsets: Vec<_> = t.calls().into_iter().map(|(o, _)| o).collect();
     assert_eq!(offsets, [None, Some(11), Some(11), Some(11), Some(12)]);
 }
+
+#[test]
+fn code_entities_mark_spans_in_utf16_units() {
+    let (text, e) = code_entities("⏳ Restarting `x.service`…");
+    assert_eq!(text, "⏳ Restarting x.service…");
+    assert_eq!(e, [json!({"type": "code", "offset": 13, "length": 9})]);
+
+    let (text, e) = code_entities("🟩 `a`");
+    assert_eq!(text, "🟩 a");
+    assert_eq!(e, [json!({"type": "code", "offset": 3, "length": 1})]);
+
+    let (text, e) = code_entities("`a` and `bc`");
+    assert_eq!(text, "a and bc");
+    assert_eq!(
+        e,
+        [
+            json!({"type": "code", "offset": 0, "length": 1}),
+            json!({"type": "code", "offset": 6, "length": 2}),
+        ]
+    );
+
+    let (text, e) = code_entities("`a` then `b");
+    assert_eq!(text, "a then `b");
+    assert_eq!(e, [json!({"type": "code", "offset": 0, "length": 1})]);
+
+    let (text, e) = code_entities("empty `` pair");
+    assert_eq!(text, "empty  pair");
+    assert!(e.is_empty());
+
+    let (text, e) = code_entities("plain text");
+    assert_eq!(text, "plain text");
+    assert!(e.is_empty());
+}

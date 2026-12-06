@@ -210,7 +210,7 @@ impl<O: HostOps> Dispatcher<O> {
 
     fn help(&self) -> String {
         let service = match &self.config.service_unit {
-            Some(unit) => format!("restart {}", unit.as_str()),
+            Some(unit) => format!("restart `{}`", unit.as_str()),
             None if self.config.service_units.is_empty() => "disabled (not configured)".into(),
             None => "choose a configured system service to restart".into(),
         };
@@ -230,7 +230,7 @@ impl<O: HostOps> Dispatcher<O> {
             "start a configured desktop app"
         };
         format!(
-            "Hi! arise is watching over {}.\n(＾▽＾)\n\n\
+            "Hi! arise is watching over `{}`.\n(＾▽＾)\n\n\
              /status - host and daemon status\n/uptime - OS uptime\n\
              /restart_service - {service}\n/lock - {lock}\n/app - {app}\n/restart - {reboot}\n\
              /confirm CODE - confirm a pending reboot\n/cancel - cancel a pending reboot\n/help - show this list\n\n\
@@ -241,7 +241,7 @@ impl<O: HostOps> Dispatcher<O> {
 
     async fn status(&self, now_unix: i64) -> String {
         let mut lines = vec![
-            format!("Host: {}", self.config.host_label),
+            format!("Host: `{}`", self.config.host_label),
             format!(
                 "Daemon: arise {VERSION}, uptime {}",
                 fmt_duration(self.started.elapsed())
@@ -266,7 +266,7 @@ impl<O: HostOps> Dispatcher<O> {
                 .service_state(unit)
                 .await
                 .unwrap_or_else(|_| "unavailable".into());
-            lines.push(format!("Service {}: {state}", unit.as_str()));
+            lines.push(format!("Service `{}`: {state}", unit.as_str()));
         }
         let lock = if self.config.lock_user.is_some() {
             "enabled"
@@ -326,15 +326,15 @@ impl<O: HostOps> Dispatcher<O> {
         let name = unit.as_str();
         let work = async {
             match self.ops.run_mutation(&ops::restart_argv(unit)).await {
-                Ok(()) => ("restarted", format!("Restarted {name}.")),
+                Ok(()) => ("restarted", format!("Restarted `{name}`.")),
                 Err(OpError::TimedOut) => (
                     "timeout",
-                    format!("Restart of {name} timed out; it may still have been applied."),
+                    format!("Restart of `{name}` timed out; it may still have been applied."),
                 ),
-                Err(_) => ("failed", format!("Restart of {name} failed.")),
+                Err(_) => ("failed", format!("Restart of `{name}` failed.")),
             }
         };
-        let progress = format!("Restarting {name}…");
+        let progress = format!("Restarting `{name}`…");
         self.reply_with_progress(t, "restart_service", update_id, &progress, work)
             .await;
     }
@@ -355,7 +355,7 @@ impl<O: HostOps> Dispatcher<O> {
         let code = new_code();
         let ttl = self.config.confirmation_ttl;
         let prompt = format!(
-            "Reboot requested for {}. Expires in {} seconds.\nTo confirm, send: /confirm {code}\n\
+            "Reboot requested for `{}`. Expires in {} seconds.\nTo confirm, send: `/confirm {code}`\n\
              Take a moment to check before confirming.",
             self.config.host_label,
             ttl.as_secs()
@@ -414,7 +414,7 @@ impl<O: HostOps> Dispatcher<O> {
         }
         self.pending = None; // Consume before any side effect.
         let notice = format!(
-            "Confirmed. Requesting reboot of {}.",
+            "Confirmed. Requesting reboot of `{}`.",
             self.config.host_label
         );
         self.send(t, "confirm", update_id, "accepted", &notice)

@@ -177,7 +177,7 @@ impl<O: HostOps> Dispatcher<O> {
                 Err(_) => ("failed", "Could not request app launch.".to_owned()),
             }
         };
-        let progress = format!("Starting {}…", self.config.apps[index].label);
+        let progress = format!("Starting `{}`…", self.config.apps[index].label);
         self.reply_with_progress(t, "app", update_id, &progress, work)
             .await;
     }

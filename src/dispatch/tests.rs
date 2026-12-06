@@ -47,7 +47,8 @@ async fn say(d: &mut Dispatcher<FakeOps>, t: &FakeTelegram, text: &str) -> Strin
 fn code_from(prompt: &str) -> String {
     prompt
         .lines()
-        .find_map(|line| line.strip_prefix("To confirm, send: /confirm "))
+        .find_map(|line| line.strip_prefix("To confirm, send: `/confirm "))
+        .and_then(|rest| rest.strip_suffix('`'))
         .unwrap()
         .to_owned()
 }
@@ -128,17 +129,17 @@ async fn help_status_uptime_and_usage() {
     let t = FakeTelegram::default();
     let help = say(&mut d, &t, "/help").await;
     assert!(
-        help.contains("/restart_service - restart xrdp.service")
+        help.contains("/restart_service - restart `xrdp.service`")
             && help.contains("/restart - disabled")
-            && help.contains("Hi! arise is watching over lab-01.\n(＾▽＾)")
+            && help.contains("Hi! arise is watching over `lab-01`.\n(＾▽＾)")
     );
     let status = say(&mut d, &t, "/status").await;
     for want in [
-        "Host: lab-01",
+        "Host: `lab-01`",
         "Daemon: arise ",
         "OS uptime: 1h 0m 0s",
         "Boot time: 2023-11-14 21:13:20 UTC",
-        "Service xrdp.service: active (running)",
+        "Service `xrdp.service`: active (running)",
     ] {
         assert!(status.contains(want), "missing {want} in {status}");
     }
@@ -155,7 +156,7 @@ async fn help_status_uptime_and_usage() {
     for want in [
         "OS uptime: unavailable",
         "Boot time: unavailable",
-        "Service xrdp.service: unavailable",
+        "Service `xrdp.service`: unavailable",
     ] {
         assert!(
             unavailable.contains(want),
@@ -333,8 +334,8 @@ async fn restart_menu_and_app_menu_are_independent() {
         .await
         .contains("choose a configured"));
     let status = say(&mut d, &t, "/status").await;
-    assert!(status.contains("Service remote.service: active"));
-    assert!(status.contains("Service worker@fallback.service: active"));
+    assert!(status.contains("Service `remote.service`: active"));
+    assert!(status.contains("Service `worker@fallback.service`: active"));
     say(&mut d, &t, "/restart-service").await;
     say(&mut d, &t, "/app").await;
     say(&mut d, &t, "/restart_service").await;
@@ -406,7 +407,7 @@ async fn restart_service_runs_exact_argv_once_per_request() {
     let t = FakeTelegram::default();
     assert_eq!(
         say(&mut d, &t, "/restart-service").await,
-        "Restarted xrdp.service."
+        "Restarted `xrdp.service`."
     );
     d.ops.mutation_result = Err(OpError::TimedOut);
     assert!(say(&mut d, &t, "/restart_service")
@@ -415,7 +416,7 @@ async fn restart_service_runs_exact_argv_once_per_request() {
     d.ops.mutation_result = Err(OpError::Failed);
     assert_eq!(
         say(&mut d, &t, "/restart_service").await,
-        "Restart of xrdp.service failed."
+        "Restart of `xrdp.service` failed."
     );
     let argv = ops::restart_argv(&crate::config::ServiceUnit::parse("xrdp.service").unwrap());
     assert_eq!(
@@ -447,7 +448,7 @@ async fn reboot_confirmation_matching_and_reuse() {
     assert!(d.ops.mutations().is_empty());
 
     let ok = say(&mut d, &t, &format!("/confirm {}", code.to_lowercase())).await;
-    assert!(ok.contains("Requesting reboot of lab-01") && !ok.contains(&code));
+    assert!(ok.contains("Requesting reboot of `lab-01`") && !ok.contains(&code));
     assert_eq!(d.ops.mutations(), vec![ops::reboot_argv()]);
     assert_eq!(
         ops::reboot_argv(),
@@ -599,15 +600,15 @@ async fn slow_mutation_edits_progress_or_falls_back_to_a_new_message() {
     let t = FakeTelegram::default();
     assert_eq!(
         say(&mut d, &t, "/restart_service").await,
-        "Restarted xrdp.service."
+        "Restarted `xrdp.service`."
     );
-    assert_eq!(*t.edits.lock().unwrap(), ["Restarted xrdp.service."]);
+    assert_eq!(*t.edits.lock().unwrap(), ["Restarted `xrdp.service`."]);
     assert_eq!(d.ops.mutations().len(), 1);
 
     *t.fail_edits.lock().unwrap() = true;
     assert_eq!(
         say(&mut d, &t, "/restart_service").await,
-        "⏳ Restarting xrdp.service…\n⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜\nRestarted xrdp.service."
+        "⏳ Restarting `xrdp.service`…\n⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜\nRestarted `xrdp.service`."
     );
     assert_eq!(t.edits.lock().unwrap().len(), 1);
     assert_eq!(d.ops.mutations().len(), 2);
@@ -620,19 +621,19 @@ async fn slow_mutation_animates_the_loader_until_it_finishes() {
     let t = FakeTelegram::default();
     assert_eq!(
         say(&mut d, &t, "/restart_service").await,
-        "Restarted xrdp.service."
+        "Restarted `xrdp.service`."
     );
     let edits = t.edits.lock().unwrap().clone();
     assert_eq!(edits.len(), 4, "{edits:?}");
     assert_eq!(
         edits[0],
-        "⏳ Restarting xrdp.service…\n🟩⬜⬜⬜⬜⬜⬜⬜⬜⬜"
+        "⏳ Restarting `xrdp.service`…\n🟩⬜⬜⬜⬜⬜⬜⬜⬜⬜"
     );
     assert_eq!(
         edits[2],
-        "⏳ Restarting xrdp.service…\n🟩🟩🟩⬜⬜⬜⬜⬜⬜⬜"
+        "⏳ Restarting `xrdp.service`…\n🟩🟩🟩⬜⬜⬜⬜⬜⬜⬜"
     );
-    assert_eq!(edits[3], "Restarted xrdp.service.");
+    assert_eq!(edits[3], "Restarted `xrdp.service`.");
     assert_eq!(d.ops.mutations().len(), 1);
 }
 

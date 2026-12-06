@@ -112,7 +112,7 @@ async fn serve<T: Transport, O: HostOps>(
     let dropped = telegram::drain(&transport, &mut cursor, &mut backoff)
         .await
         .map_err(invalid_token)?;
-    let ready = format!("{}: arise is ready.", config.host_label);
+    let ready = format!("`{}`: arise is ready.", config.host_label);
     if transport
         .send_message(config.allowed_chat_id, &ready)
         .await
@@ -227,7 +227,7 @@ mod tests {
         async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, ApiError> {
             assert_eq!(self.step.replace(3), 2);
             assert_eq!(chat_id, 8_000_000_002);
-            assert_eq!(text, "lab-01: arise is ready.");
+            assert_eq!(text, "`lab-01`: arise is ready.");
             if self.fail_send {
                 Err(ApiError::Transient("transport"))
             } else {

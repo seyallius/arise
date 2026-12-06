@@ -170,9 +170,12 @@ pub trait Transport {
         offset: Option<i64>,
         timeout_secs: u64,
     ) -> Result<Vec<Update>, ApiError>;
+    /// Backtick-delimited spans in `text` render as inline code.
     async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, ApiError>;
+    /// Backtick-delimited spans in `text` render as inline code.
     async fn edit_message(&self, chat_id: i64, message_id: i64, text: &str)
         -> Result<(), ApiError>;
+    /// Backtick-delimited spans in `text` render as inline code.
     async fn send_menu(
         &self,
         chat_id: i64,
@@ -221,6 +224,38 @@ impl HttpTransport {
             .await
             .map_err(|_| ApiError::Transient("transport"))?;
         decode_response(status, &bytes)
+    }
+}
+
+/// Strips backtick pairs; returns the plain text and one "code" entity per non-empty span.
+/// Offsets and lengths are UTF-16 code units of the returned text. An unpaired backtick stays.
+fn code_entities(text: &str) -> (String, Vec<Value>) {
+    let mut plain = String::new();
+    let mut entities = Vec::new();
+    let mut parts = text.split('`');
+    plain.push_str(parts.next().unwrap_or_default());
+    while let Some(span) = parts.next() {
+        if let Some(rest) = parts.next() {
+            let length = span.encode_utf16().count();
+            if length > 0 {
+                let offset = plain.encode_utf16().count();
+                entities.push(json!({"type": "code", "offset": offset, "length": length}));
+            }
+            plain.push_str(span);
+            plain.push_str(rest);
+        } else {
+            plain.push('`');
+            plain.push_str(span);
+        }
+    }
+    (plain, entities)
+}
+
+fn add_text(body: &mut Value, text: &str) {
+    let (plain, entities) = code_entities(text);
+    body["text"] = plain.into();
+    if !entities.is_empty() {
+        body["entities"] = entities.into();
     }
 }
 
@@ -275,7 +310,8 @@ impl Transport for HttpTransport {
     }
 
     async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, ApiError> {
-        let body = json!({ "chat_id": chat_id, "text": text });
+        let mut body = json!({ "chat_id": chat_id });
+        add_text(&mut body, text);
         let message: SentMessage = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
         (message.message_id > 0)
             .then_some(message.message_id)
@@ -288,7 +324,8 @@ impl Transport for HttpTransport {
         message_id: i64,
         text: &str,
     ) -> Result<(), ApiError> {
-        let body = json!({ "chat_id": chat_id, "message_id": message_id, "text": text });
+        let mut body = json!({ "chat_id": chat_id, "message_id": message_id });
+        add_text(&mut body, text);
         let call = self.call("editMessageText", body, REQUEST_DEADLINE);
         let _: IgnoredAny = call.await?;
         Ok(())
@@ -301,8 +338,8 @@ impl Transport for HttpTransport {
         buttons: &[Button],
     ) -> Result<i64, ApiError> {
         let rows: Vec<_> = buttons.iter().map(|button| [button]).collect();
-        let body =
-            json!({ "chat_id": chat_id, "text": text, "reply_markup": {"inline_keyboard": rows} });
+        let mut body = json!({ "chat_id": chat_id, "reply_markup": {"inline_keyboard": rows} });
+        add_text(&mut body, text);
         let message: SentMessage = self.call("sendMessage", body, REQUEST_DEADLINE).await?;
         (message.message_id > 0)
             .then_some(message.message_id)
