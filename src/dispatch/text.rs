@@ -40,3 +40,10 @@ pub(super) fn fmt_utc(unix: i64) -> String {
         secs % 60
     )
 }
+
+/// One frame of an indeterminate loader: the bar fills one cell per frame, then starts over.
+pub(super) fn loader_frame(progress: &str, frame: usize) -> String {
+    let filled = frame % (LOADER_CELLS + 1);
+    let bar = "🟩".repeat(filled) + &"⬜".repeat(LOADER_CELLS - filled);
+    format!("⏳ {progress}\n{bar}")
+}

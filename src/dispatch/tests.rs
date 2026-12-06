@@ -607,8 +607,37 @@ async fn slow_mutation_edits_progress_or_falls_back_to_a_new_message() {
     *t.fail_edits.lock().unwrap() = true;
     assert_eq!(
         say(&mut d, &t, "/restart_service").await,
-        "Restarting xrdp.service…\nRestarted xrdp.service."
+        "⏳ Restarting xrdp.service…\n⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜\nRestarted xrdp.service."
     );
     assert_eq!(t.edits.lock().unwrap().len(), 1);
     assert_eq!(d.ops.mutations().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_mutation_animates_the_loader_until_it_finishes() {
+    let mut d = dispatcher("service_unit = \"xrdp.service\"");
+    d.ops.mutation_delay = Duration::from_millis(3_500);
+    let t = FakeTelegram::default();
+    assert_eq!(
+        say(&mut d, &t, "/restart_service").await,
+        "Restarted xrdp.service."
+    );
+    let edits = t.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 4, "{edits:?}");
+    assert_eq!(
+        edits[0],
+        "⏳ Restarting xrdp.service…\n🟩⬜⬜⬜⬜⬜⬜⬜⬜⬜"
+    );
+    assert_eq!(
+        edits[2],
+        "⏳ Restarting xrdp.service…\n🟩🟩🟩⬜⬜⬜⬜⬜⬜⬜"
+    );
+    assert_eq!(edits[3], "Restarted xrdp.service.");
+    assert_eq!(d.ops.mutations().len(), 1);
+}
+
+#[test]
+fn loader_refills_after_the_bar_is_full() {
+    assert_eq!(loader_frame("x", 10), format!("⏳ x\n{}", "🟩".repeat(10)));
+    assert_eq!(loader_frame("x", 11), loader_frame("x", 0));
 }

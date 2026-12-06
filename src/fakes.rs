@@ -100,6 +100,7 @@ pub struct FakeOps {
     pub uptime: Result<Duration, OpError>,
     pub service_state: Result<String, OpError>,
     pub mutation_result: Result<(), OpError>,
+    pub mutation_delay: Duration,
     pub mutations: Mutex<Vec<Vec<String>>>,
 }
 
@@ -109,6 +110,7 @@ impl Default for FakeOps {
             uptime: Ok(Duration::from_secs(3_600)),
             service_state: Ok("active (running)".into()),
             mutation_result: Ok(()),
+            mutation_delay: Duration::ZERO,
             mutations: Mutex::default(),
         }
     }
@@ -131,6 +133,9 @@ impl HostOps for FakeOps {
 
     async fn run_mutation(&self, argv: &[String]) -> Result<(), OpError> {
         self.mutations.lock().unwrap().push(argv.to_vec());
+        if !self.mutation_delay.is_zero() {
+            tokio::time::sleep(self.mutation_delay).await;
+        }
         self.mutation_result
     }
 }

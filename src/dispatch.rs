@@ -14,7 +14,7 @@ mod menu;
 mod text;
 
 use menu::Menu;
-use text::{bounded, fmt_duration, fmt_utc};
+use text::{bounded, fmt_duration, fmt_utc, loader_frame};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Fits ten maximum-length unit names and their bounded states in /status.
@@ -24,6 +24,9 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const FAILURE_LOG_WINDOW: Duration = Duration::from_secs(60);
 const FAILURE_LOGS_PER_WINDOW: u32 = 10;
 const MENU_TTL: Duration = Duration::from_secs(60);
+// One edit per second stays within Telegram's per-chat limit.
+const LOADER_TICK: Duration = Duration::from_secs(1);
+const LOADER_CELLS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -447,8 +450,8 @@ impl<O: HostOps> Dispatcher<O> {
         }
     }
 
-    /// Sends a progress message, runs the work, then edits the message into the result.
-    /// Falls back to a new message when there is no progress message or the edit fails.
+    /// Shows an animated loader while the work runs, then edits the loader into the result.
+    /// Falls back to a new message when there is no loader message or the final edit fails.
     async fn reply_with_progress<T: Transport>(
         &self,
         t: &T,
@@ -458,8 +461,14 @@ impl<O: HostOps> Dispatcher<O> {
         work: impl Future<Output = (&'static str, String)>,
     ) {
         let (user_id, chat_id) = (self.config.allowed_user_id, self.config.allowed_chat_id);
-        let id = t.send_message(chat_id, &bounded(progress)).await.ok();
-        let (outcome, text) = work.await;
+        let id = t
+            .send_message(chat_id, &loader_frame(progress, 0))
+            .await
+            .ok();
+        let (outcome, text) = match id {
+            Some(id) => self.animate_loader(t, id, progress, work).await,
+            None => work.await,
+        };
         if let Some(id) = id {
             if t.edit_message(chat_id, id, &bounded(&text)).await.is_ok() {
                 info!(action, update_id, user_id, chat_id, outcome, "handled");
@@ -467,6 +476,31 @@ impl<O: HostOps> Dispatcher<O> {
             }
         }
         self.send(t, action, update_id, outcome, &text).await;
+    }
+
+    /// Refills the loader bar every tick until the work finishes.
+    /// Loader edit errors are ignored: the loader is cosmetic and the result is still delivered.
+    async fn animate_loader<T: Transport, R>(
+        &self,
+        t: &T,
+        message_id: i64,
+        progress: &str,
+        work: impl Future<Output = R>,
+    ) -> R {
+        let chat_id = self.config.allowed_chat_id;
+        let mut work = std::pin::pin!(work);
+        let mut frame = 0;
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut work => return result,
+                () = tokio::time::sleep(LOADER_TICK) => {
+                    frame += 1;
+                    let text = loader_frame(progress, frame);
+                    let _ = t.edit_message(chat_id, message_id, &text).await;
+                }
+            }
+        }
     }
 
     async fn send<T: Transport>(
