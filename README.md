@@ -2,7 +2,7 @@
 
 Wakey Wakey Igris~ A lightweight Rust-based Linux recovery agent controlled through a private Telegram bot. Monitor, manage, and revive remote machines without requiring VPN access or inbound connections.
 
-`arise.service` runs independently of desktop login. It needs outbound DNS and HTTPS to `api.telegram.org` and accepts commands from one authorized user in one private chat.
+`arise.service` runs independently of desktop login. It needs outbound DNS and HTTPS to `api.telegram.org` (configurable with `telegram_api_url`) and accepts commands from one authorized user in one private chat.
 
 After discarding queued messages, each daemon start attempts to send a host-labeled ready message to the paired chat. If delivery fails, the daemon still polls. Resend anything you sent while the daemon was down or starting once it is ready. Send `/status` to check the running version and `/help` to see which actions are enabled.
 

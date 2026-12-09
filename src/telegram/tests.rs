@@ -31,6 +31,24 @@ fn token_is_redacted_and_validated() {
 }
 
 #[test]
+fn endpoint_uses_default_or_configured_origin() {
+    let default = HttpTransport::new(BotToken::new("123:abc").unwrap(), None).unwrap();
+    assert_eq!(
+        default.endpoint("getMe"),
+        "https://api.telegram.org/bot123:abc/getMe"
+    );
+    let configured = HttpTransport::new(
+        BotToken::new("123:abc").unwrap(),
+        Some("https://tg.example.com/api/"),
+    )
+    .unwrap();
+    assert_eq!(
+        configured.endpoint("getMe"),
+        "https://tg.example.com/api/bot123:abc/getMe"
+    );
+}
+
+#[test]
 fn backoff_is_capped_with_jitter() {
     let mut b = Backoff::default();
     let first = b.next_delay();

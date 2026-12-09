@@ -82,7 +82,8 @@ async fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     let args = Args::parse(args)?;
     let config = Config::load(&args.config)?;
     let token = read_token(args.token_file.as_deref())?;
-    let transport = HttpTransport::new(token).map_err(String::from)?;
+    let transport =
+        HttpTransport::new(token, config.telegram_api_url.as_deref()).map_err(String::from)?;
     let mut sigterm =
         signal(SignalKind::terminate()).map_err(|_| "cannot install SIGTERM handler")?;
     tokio::select! {

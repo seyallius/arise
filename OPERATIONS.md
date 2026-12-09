@@ -50,7 +50,7 @@ A successful reboot request does not prove that the desktop recovered: check wit
 
 ## Limits
 
-The daemon needs outbound DNS and HTTPS to `api.telegram.org`. It cannot help in these cases:
+The daemon needs outbound DNS and HTTPS to `api.telegram.org` by default. Set `telegram_api_url` in `~/.arise/arise.toml` to use a Telegram-compatible https server; `arise setup` still pairs through `api.telegram.org`, so clone users apply the setting afterwards. It cannot help in these cases:
 
 - the host is frozen, powered off or offline;
 - Telegram is unreachable from the host;

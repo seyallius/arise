@@ -8,6 +8,10 @@ host_label = "workstation-01"
 allowed_user_id = 123456789
 allowed_chat_id = 123456789
 
+# Optional: Bot API base URL for a Telegram-compatible server.
+# Default "https://api.telegram.org". Must be https without credentials, query or fragment.
+# telegram_api_url = "https://api.telegram.org"
+
 # Optional: the Linux account whose active local graphical session /lock may lock.
 # Omit to disable desktop lock. Use arise apply --recovery to change this setting.
 # lock_user = "desktop-user"

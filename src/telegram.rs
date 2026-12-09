@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::{fmt, time::Duration};
 use tracing::warn;
 
-const API_ORIGIN: &str = "https://api.telegram.org";
+const DEFAULT_API_ORIGIN: &str = "https://api.telegram.org";
 pub const POLL_TIMEOUT_SECS: u64 = 50;
 const POLL_DEADLINE: Duration = Duration::from_secs(65);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(15);
@@ -188,10 +188,11 @@ pub trait Transport {
 pub struct HttpTransport {
     client: reqwest::Client,
     token: BotToken,
+    api_origin: String,
 }
 
 impl HttpTransport {
-    pub fn new(token: BotToken) -> Result<Self, &'static str> {
+    pub fn new(token: BotToken, api_url: Option<&str>) -> Result<Self, &'static str> {
         let client = reqwest::Client::builder()
             .use_rustls_tls()
             .https_only(true)
@@ -199,7 +200,19 @@ impl HttpTransport {
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|_| "cannot build HTTP client")?;
-        Ok(Self { client, token })
+        let api_origin = api_url
+            .unwrap_or(DEFAULT_API_ORIGIN)
+            .trim_end_matches('/')
+            .to_owned();
+        Ok(Self {
+            client,
+            token,
+            api_origin,
+        })
+    }
+
+    fn endpoint(&self, method: &str) -> String {
+        format!("{}/bot{}/{method}", self.api_origin, self.token.0)
     }
 
     /// Errors are mapped to static classes: reqwest errors embed the token-bearing URL.
@@ -209,7 +222,7 @@ impl HttpTransport {
         body: Value,
         deadline: Duration,
     ) -> Result<T, ApiError> {
-        let url = format!("{API_ORIGIN}/bot{}/{method}", self.token.0);
+        let url = self.endpoint(method);
         let response = self
             .client
             .post(url)

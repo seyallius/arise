@@ -93,6 +93,34 @@ fn parses_defaults_and_optional_fields() {
 }
 
 #[test]
+fn telegram_api_url_is_optional_https_and_normalized() {
+    assert!(Config::parse(BASE).unwrap().telegram_api_url.is_none());
+    for (value, expected) in [
+        ("https://tg.example.com", "https://tg.example.com"),
+        ("https://tg.example.com/", "https://tg.example.com"),
+        ("https://tg.example.com/api/", "https://tg.example.com/api"),
+    ] {
+        let config = Config::parse(&format!("{BASE}telegram_api_url = '{value}'")).unwrap();
+        assert_eq!(config.telegram_api_url.as_deref(), Some(expected));
+    }
+    for bad in [
+        "http://tg.example.com",
+        "https://",
+        "https://user@tg.example.com",
+        "https://user:pass@tg.example.com",
+        "https://tg.example.com?x=1",
+        "https://tg.example.com#x",
+        "tg.example.com",
+        "",
+    ] {
+        assert!(
+            Config::parse(&format!("{BASE}telegram_api_url = '{bad}'")).is_err(),
+            "accepted {bad}"
+        );
+    }
+}
+
+#[test]
 fn rejects_unknown_missing_and_malformed_fields() {
     for bad in [
         format!("{BASE}extra = 1"),

@@ -182,7 +182,7 @@ async fn first_setup(dir: &Path) -> Result<(), String> {
     );
     let token = hidden_token()?;
     let label = host_label()?;
-    let transport = HttpTransport::new(BotToken::new(&token)?)?;
+    let transport = HttpTransport::new(BotToken::new(&token)?, None)?;
     let (user, chat) = tokio::time::timeout(PAIR_TIMEOUT, pair(&transport))
         .await
         .map_err(|_| "pairing expired; run arise to try again")??;

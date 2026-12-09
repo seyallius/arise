@@ -1,5 +1,6 @@
 //! Strict TOML configuration: parsing plus validation of the host label and service unit.
 
+use reqwest::Url;
 use serde::Deserialize;
 use std::{ops::RangeInclusive, path::Path, time::Duration};
 
@@ -45,6 +46,7 @@ pub struct Config {
     pub host_label: String,
     pub allowed_user_id: i64,
     pub allowed_chat_id: i64,
+    pub telegram_api_url: Option<String>,
     pub service_unit: Option<ServiceUnit>,
     pub service_units: Vec<ServiceUnit>,
     pub lock_user: Option<String>,
@@ -67,6 +69,11 @@ impl Config {
         merge_systemd_table(&mut raw)?;
         let apps = take_apps(&mut raw)?;
         validate_label(&raw.host_label)?;
+        let telegram_api_url = raw
+            .telegram_api_url
+            .as_deref()
+            .map(parse_api_url)
+            .transpose()?;
         if !TTL_RANGE_SECS.contains(&raw.confirmation_ttl_secs) {
             return Err(format!(
                 "confirmation_ttl_secs must be {}-{}",
@@ -93,6 +100,7 @@ impl Config {
             host_label: raw.host_label,
             allowed_user_id: raw.allowed_user_id,
             allowed_chat_id: raw.allowed_chat_id,
+            telegram_api_url,
             service_unit,
             service_units,
             lock_user: raw.lock_user,
@@ -117,6 +125,7 @@ struct RawConfig {
     host_label: String,
     allowed_user_id: i64,
     allowed_chat_id: i64,
+    telegram_api_url: Option<String>,
     service_unit: Option<String>,
     service_units: Option<Vec<String>>,
     systemd: Option<RawSystemd>,
@@ -208,6 +217,25 @@ fn parse_service_units(
         units.push(unit);
     }
     Ok(units)
+}
+
+/// An absolute https Bot API base with no credentials, query or fragment.
+fn parse_api_url(input: &str) -> Result<String, String> {
+    let invalid = || {
+        "telegram_api_url must be an absolute https URL without credentials, query or fragment"
+            .to_owned()
+    };
+    let url = Url::parse(input).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 fn validate_apps(apps: &[App]) -> Result<(), String> {
