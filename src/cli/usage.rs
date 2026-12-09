@@ -40,10 +40,14 @@ Options:
         }
         "setup" => {
             "\
-Usage: arise setup
+Usage: arise setup [--api-url URL]
 
 Pair a private Telegram chat if ~/.arise does not exist, then install,
-enable at boot and start arise.service. Initial setup requires recovery actions disabled."
+enable at boot and start arise.service. Initial setup requires recovery actions disabled.
+
+Options:
+  --api-url URL  Bot API base URL for a Telegram-compatible server
+                 (default: https://api.telegram.org)"
         }
         "enable" => {
             "\

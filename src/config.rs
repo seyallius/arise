@@ -72,7 +72,7 @@ impl Config {
         let telegram_api_url = raw
             .telegram_api_url
             .as_deref()
-            .map(parse_api_url)
+            .map(normalize_api_url)
             .transpose()?;
         if !TTL_RANGE_SECS.contains(&raw.confirmation_ttl_secs) {
             return Err(format!(
@@ -220,7 +220,7 @@ fn parse_service_units(
 }
 
 /// An absolute https Bot API base with no credentials, query or fragment.
-fn parse_api_url(input: &str) -> Result<String, String> {
+pub(crate) fn normalize_api_url(input: &str) -> Result<String, String> {
     let invalid = || {
         "telegram_api_url must be an absolute https URL without credentials, query or fragment"
             .to_owned()

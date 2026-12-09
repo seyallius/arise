@@ -219,9 +219,15 @@ confirming where it came from.
 ## Operations
 
 - **Token rotation:**
-  - In @BotFather, use `/revoke` (or `/token`).
+  - In @BotFather, use `/revoke` (or `/token`), or use your compatible server's bot UI.
   - Edit `~/.arise/telegram_bot_token` in place with a local editor; keep mode 0600.
   - Run `arise apply`. If the token is for a different bot, open its private chat again before sending commands.
+- **Switching Telegram backends:**
+  - If recovery actions are enabled, remove them and run `arise apply --recovery` first; the paired IDs cannot change while recovery is enabled. Re-enable them afterwards.
+  - Set or remove `telegram_api_url` in `~/.arise/arise.toml` and update `allowed_user_id` and `allowed_chat_id` for the new server. Remove the key to return to `api.telegram.org`.
+  - Replace `~/.arise/telegram_bot_token` with the new bot's token; keep mode 0600.
+  - Run `arise apply`. `arise setup --api-url` only runs on a fresh install; for an existing one, edit the files instead.
+  - To discover the new IDs, call `getUpdates` on that server after messaging the bot privately and use `from.id` and `chat.id`.
 - **Foreground development:** run `arise daemon --config ./arise.toml --token-file ./token`, with the token file at mode 0600.
 
 ### Logs

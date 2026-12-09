@@ -44,20 +44,8 @@ const MAX_TOKEN: u64 = 1_024;
 const MAX_SNAPSHOT: u64 = 4 * 1024 * 1024;
 const SNAPSHOT_FILE: &str = "arise.log";
 
-pub async fn run(
-    command: Option<&str>,
-    mut args: impl Iterator<Item = String>,
-) -> Result<(), String> {
-    let mode = match (command, args.next().as_deref(), args.next()) {
-        (None | Some("setup"), None, None) => "setup",
-        (Some("enable"), None, None) => "enable",
-        (Some("update"), None, None) => "update",
-        (Some("update"), Some("--restart"), None) => "update-restart",
-        (Some("apply"), None, None) => "apply",
-        (Some("apply"), Some("--recovery"), None) => "recovery",
-        (Some("logs"), Some("--export"), None) => "export",
-        _ => return Err(USAGE.into()),
-    };
+pub async fn run(command: Option<&str>, args: impl Iterator<Item = String>) -> Result<(), String> {
+    let (mode, setup_api) = parse_mode(command, args)?;
 
     let uid = operator_uid()?;
     if mode == "export" {
@@ -68,7 +56,7 @@ pub async fn run(
     let (config, token) = if matches!(mode, "enable" | "update" | "update-restart") {
         (String::new(), String::new())
     } else {
-        load_operator_settings(mode, uid).await?
+        load_operator_settings(mode, uid, setup_api.as_deref()).await?
     };
 
     deploy(mode, &config, &token)?;
@@ -80,14 +68,65 @@ pub async fn run(
     Ok(())
 }
 
+/// Returns the command mode and, for setup, an optional Bot API base URL.
+fn parse_mode(
+    command: Option<&str>,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(&'static str, Option<String>), String> {
+    let mut setup_api = None;
+    let mode = match (command, args.next()) {
+        (None | Some("setup"), None) => "setup",
+        (None | Some("setup"), Some(flag)) => {
+            if flag != "--api-url" {
+                return Err(USAGE.into());
+            }
+            setup_api = Some(args.next().ok_or(USAGE)?);
+            "setup"
+        }
+        (Some("enable"), None) => "enable",
+        (Some("update"), None) => "update",
+        (Some("update"), Some(flag)) => {
+            if flag != "--restart" {
+                return Err(USAGE.into());
+            }
+            "update-restart"
+        }
+        (Some("apply"), None) => "apply",
+        (Some("apply"), Some(flag)) => {
+            if flag != "--recovery" {
+                return Err(USAGE.into());
+            }
+            "recovery"
+        }
+        (Some("logs"), Some(flag)) if flag == "--export" => "export",
+        _ => return Err(USAGE.into()),
+    };
+    if args.next().is_some() {
+        return Err(USAGE.into());
+    }
+    Ok((mode, setup_api))
+}
+
 /// Returns the validated `(config, token)` texts from `~/.arise`, pairing first on initial setup.
-async fn load_operator_settings(mode: &str, uid: u32) -> Result<(String, String), String> {
+async fn load_operator_settings(
+    mode: &str,
+    uid: u32,
+    api_url: Option<&str>,
+) -> Result<(String, String), String> {
+    let api_url = api_url.map(crate::config::normalize_api_url).transpose()?;
     let dir = operator_dir()?;
     if mode == "setup" {
         reject_existing_deployment()?;
-        if matches!(fs::symlink_metadata(&dir), Err(error) if error.kind() == io::ErrorKind::NotFound)
-        {
-            first_setup(&dir).await?;
+        let fresh = matches!(
+            fs::symlink_metadata(&dir),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        );
+        if fresh {
+            first_setup(&dir, api_url.as_deref()).await?;
+        } else if api_url.is_some() {
+            return Err(
+                "~/.arise already exists; edit telegram_api_url there and run `arise apply`".into(),
+            );
         }
     }
     let meta = fs::symlink_metadata(&dir).map_err(|_| "cannot open ~/.arise")?;
@@ -176,22 +215,39 @@ fn local_file(path: &Path, uid: u32, limit: u64) -> Result<String, String> {
     Ok(text)
 }
 
-async fn first_setup(dir: &Path) -> Result<(), String> {
-    println!(
-        "Create a dedicated bot with @BotFather using /newbot. Keep other polling clients stopped."
-    );
+async fn first_setup(dir: &Path, api_url: Option<&str>) -> Result<(), String> {
+    if api_url.is_some() {
+        println!(
+            "Create a dedicated bot on your Telegram-compatible server. Keep other polling clients stopped."
+        );
+    } else {
+        println!(
+            "Create a dedicated bot with @BotFather using /newbot. Keep other polling clients stopped."
+        );
+    }
     let token = hidden_token()?;
     let label = host_label()?;
-    let transport = HttpTransport::new(BotToken::new(&token)?, None)?;
+    let transport = HttpTransport::new(BotToken::new(&token)?, api_url)?;
     let (user, chat) = tokio::time::timeout(PAIR_TIMEOUT, pair(&transport))
         .await
         .map_err(|_| "pairing expired; run arise to try again")??;
-    let label = toml::Value::String(label);
-    let config = format!("host_label = {label}\nallowed_user_id = {user}\nallowed_chat_id = {chat}\nreboot_enabled = false\n");
+    let config = setup_config(&label, user, chat, api_url);
 
     publish_local(dir, &config, &token).map_err(|error| {
         format!("could not publish ~/.arise: {error}; existing settings were not overwritten")
     })
+}
+
+fn setup_config(label: &str, user: i64, chat: i64, api_url: Option<&str>) -> String {
+    let label = toml::Value::String(label.to_owned());
+    let mut config = format!(
+        "host_label = {label}\nallowed_user_id = {user}\nallowed_chat_id = {chat}\nreboot_enabled = false\n"
+    );
+    if let Some(url) = api_url {
+        let url = toml::Value::String(url.to_owned());
+        config.push_str(&format!("telegram_api_url = {url}\n"));
+    }
+    config
 }
 
 fn publish_local(dir: &Path, config: &str, token: &str) -> io::Result<()> {

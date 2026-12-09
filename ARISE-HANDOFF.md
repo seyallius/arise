@@ -58,7 +58,7 @@ The root lock helper accepts no further arguments and reads only the trusted ins
 
 Package arise.service with boot startup under multi-user.target, Restart=on-failure with a short delay, systemd credential loading, and journald logging. Keep hardening compatible with sudo, including avoiding NoNewPrivileges=yes and settings that implicitly enable it. [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
 
-Setup installs, enables and starts the system service. `arise enable` explicitly enables boot startup before desktop login and starts an existing managed `arise.service` using fixed arguments. Reuse exact unit validation, reject custom units and drop-ins, and direct new installations to `arise setup`.
+Setup installs, enables and starts the system service. `arise enable` explicitly enables boot startup before desktop login and starts an existing managed `arise.service` using fixed arguments. Reuse exact unit validation, reject custom units and drop-ins, and direct new installations to `arise setup`. First setup accepts an optional `--api-url` for a Bot API-compatible https server; the default is `https://api.telegram.org`.
 
 ## Delivery and acceptance
 

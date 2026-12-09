@@ -262,3 +262,27 @@ fn payload_can_be_read_through_proc_and_is_sealed() {
         Some(libc::EPERM)
     );
 }
+
+#[test]
+fn parses_setup_api_url_and_rejects_extra_arguments() {
+    let parse = |args: &[&str]| parse_mode(Some("setup"), args.iter().map(|arg| (*arg).to_owned()));
+    assert_eq!(parse(&[]).unwrap(), ("setup", None));
+    assert_eq!(
+        parse(&["--api-url", "https://tg.example.com"]).unwrap(),
+        ("setup", Some("https://tg.example.com".into()))
+    );
+    assert!(parse(&["--api-url"]).is_err());
+    assert!(parse(&["--api-url", "https://tg.example.com", "extra"]).is_err());
+    assert!(parse(&["--recovery"]).is_err());
+}
+
+#[test]
+fn setup_config_records_a_custom_api_url() {
+    let config = setup_config("lab", 1, 2, Some("https://tg.example.com"));
+    let parsed = Config::parse(&config).unwrap();
+    assert_eq!(
+        parsed.telegram_api_url.as_deref(),
+        Some("https://tg.example.com")
+    );
+    assert!(!setup_config("lab", 1, 2, None).contains("telegram_api_url"));
+}
