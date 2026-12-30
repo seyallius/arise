@@ -43,7 +43,7 @@ pub(super) fn deployment_payload(mode: &str, config: &str, token: &str) -> io::R
     }
     // SAFETY: fd is valid and ownership has not been transferred.
     let mut payload = unsafe { File::from_raw_fd(fd) };
-    let mut binary = matches!(mode, "setup" | "update" | "update-restart")
+    let mut binary = matches!(mode, "setup" | "update" | "update-restart" | "switch")
         .then(|| File::open("/proc/self/exe"))
         .transpose()?;
     let size = match &binary {
@@ -97,30 +97,64 @@ pub fn check_apply(args: impl Iterator<Item = String>) -> Result<(), String> {
         return Err("changing recovery actions requires `arise apply --recovery`".into());
     }
     if recovery {
-        if next.app_user.is_some() && !crate::app::launcher_installed() {
-            return Err("app launching requires gtk-launch, systemd-run and systemd-notify".into());
-        }
-        for unit in next.restart_units() {
-            let installed = Command::new(crate::ops::SYSTEMCTL)
-                .args([
-                    "show",
-                    "--property=LoadState",
-                    "--value",
-                    "--",
-                    unit.as_str(),
-                ])
-                .output()
-                .is_ok_and(|output| output.status.success() && output.stdout == b"loaded\n");
-            if !installed {
-                return Err(format!(
-                    "{} must name an installed system service",
-                    unit.as_str()
-                ));
-            }
-        }
+        validate_recovery_target(&next)?;
         print!("{}", recovery_grants(&next));
     }
     Ok(())
+}
+
+/// Validates a backend switch config: paired IDs may change while recovery is enabled,
+/// but the recovery settings and exact grants must stay unchanged.
+pub fn check_switch(args: impl Iterator<Item = String>) -> Result<(), String> {
+    let paths: Vec<_> = args.collect();
+    let [current, next] = paths.as_slice() else {
+        return Err("invalid switch check".into());
+    };
+    let load =
+        |path: &str| Config::load(Path::new(path)).map_err(|_| "invalid switch configuration");
+    let current = load(current)?;
+    let next = load(next)?;
+    if !same_recovery_settings(&current, &next) {
+        return Err("switching backends cannot change recovery settings".into());
+    }
+    validate_recovery_target(&next)?;
+    print!("{}", recovery_grants(&next));
+    Ok(())
+}
+
+fn validate_recovery_target(config: &Config) -> Result<(), String> {
+    if config.app_user.is_some() && !crate::app::launcher_installed() {
+        return Err("app launching requires gtk-launch, systemd-run and systemd-notify".into());
+    }
+    for unit in config.restart_units() {
+        let installed = Command::new(crate::ops::SYSTEMCTL)
+            .args([
+                "show",
+                "--property=LoadState",
+                "--value",
+                "--",
+                unit.as_str(),
+            ])
+            .output()
+            .is_ok_and(|output| output.status.success() && output.stdout == b"loaded\n");
+        if !installed {
+            return Err(format!(
+                "{} must name an installed system service",
+                unit.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn same_recovery_settings(current: &Config, next: &Config) -> bool {
+    current.service_unit == next.service_unit
+        && current.service_units == next.service_units
+        && current.reboot_enabled == next.reboot_enabled
+        && current.lock_user == next.lock_user
+        && current.app_user == next.app_user
+        && current.apps == next.apps
+        && current.confirmation_ttl == next.confirmation_ttl
 }
 
 pub(super) fn same_recovery_chat(current: &Config, next: &Config) -> bool {

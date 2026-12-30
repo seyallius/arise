@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    deployment::{deployment_payload, recovery_grants, same_recovery_chat},
+    deployment::{check_switch, deployment_payload, recovery_grants, same_recovery_chat},
     journal::export_logs,
     pairing::wait_for_pairing,
 };
@@ -266,14 +266,99 @@ fn payload_can_be_read_through_proc_and_is_sealed() {
 #[test]
 fn parses_setup_api_url_and_rejects_extra_arguments() {
     let parse = |args: &[&str]| parse_mode(Some("setup"), args.iter().map(|arg| (*arg).to_owned()));
-    assert_eq!(parse(&[]).unwrap(), ("setup", None));
+    assert_eq!(parse(&[]).unwrap(), Mode::Setup { api_url: None });
     assert_eq!(
         parse(&["--api-url", "https://tg.example.com"]).unwrap(),
-        ("setup", Some("https://tg.example.com".into()))
+        Mode::Setup {
+            api_url: Some("https://tg.example.com".into())
+        }
     );
     assert!(parse(&["--api-url"]).is_err());
     assert!(parse(&["--api-url", "https://tg.example.com", "extra"]).is_err());
     assert!(parse(&["--recovery"]).is_err());
+}
+
+#[test]
+fn parses_backend_profile_and_switch_commands() {
+    let parse = |command: &str, args: &[&str]| {
+        parse_mode(Some(command), args.iter().map(|arg| (*arg).to_owned()))
+    };
+    assert_eq!(parse("backend", &["list"]).unwrap(), Mode::BackendList);
+    assert_eq!(
+        parse(
+            "backend",
+            &["add", "work", "--api-url", "https://tg.example.com"]
+        )
+        .unwrap(),
+        Mode::BackendAdd {
+            name: "work".into(),
+            api_url: Some("https://tg.example.com".into())
+        }
+    );
+    assert_eq!(
+        parse("backend", &["add", "work"]).unwrap(),
+        Mode::BackendAdd {
+            name: "work".into(),
+            api_url: None
+        }
+    );
+    assert_eq!(
+        parse("switch", &["work"]).unwrap(),
+        Mode::Switch {
+            name: "work".into()
+        }
+    );
+    for (command, args) in [
+        ("backend", &[][..]),
+        ("backend", &["list", "extra"][..]),
+        ("backend", &["add"][..]),
+        ("backend", &["add", "work", "--bad"][..]),
+        ("backend", &["unknown"][..]),
+        ("switch", &[][..]),
+        ("switch", &["work", "extra"][..]),
+    ] {
+        assert!(parse(command, args).is_err(), "{command} {args:?}");
+    }
+}
+
+#[test]
+fn check_switch_allows_pairing_changes_but_not_recovery_changes() {
+    let suffix: u64 = OsRng.gen();
+    let dir = env::temp_dir().join(format!("arise-check-switch.{suffix}"));
+    DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let current = dir.join("current");
+    let next = dir.join("next");
+    let base = "host_label = 'lab'\nallowed_user_id = 1\nallowed_chat_id = 2\n";
+    let current_text =
+        format!("{base}telegram_api_url = 'https://old.example.com'\nreboot_enabled = true\n");
+    fs::write(&current, &current_text).unwrap();
+    fs::write(
+        &next,
+        format!("{base}telegram_api_url = 'https://new.example.com'\nreboot_enabled = true\n"),
+    )
+    .unwrap();
+    let check =
+        || check_switch([current.display().to_string(), next.display().to_string()].into_iter());
+    assert!(check().is_ok());
+    fs::write(
+        &next,
+        format!("{base}telegram_api_url = 'https://new.example.com'\nreboot_enabled = false\n"),
+    )
+    .unwrap();
+    assert!(check()
+        .unwrap_err()
+        .contains("cannot change recovery settings"));
+    fs::write(
+        &next,
+        format!(
+            "{base}telegram_api_url = 'https://new.example.com'\nreboot_enabled = true\n\
+             service_unit = 'definitely-not-installed-arise-test.service'\n"
+        ),
+    )
+    .unwrap();
+    fs::write(&current, fs::read_to_string(&next).unwrap()).unwrap();
+    assert!(check().unwrap_err().contains("installed system service"));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

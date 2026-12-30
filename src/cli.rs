@@ -24,12 +24,13 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+mod backend;
 mod deployment;
 mod journal;
 mod pairing;
 mod usage;
 
-pub use deployment::check_apply;
+pub use deployment::{check_apply, check_switch};
 pub use usage::help;
 
 use deployment::{deploy, recovery_enabled};
@@ -44,23 +45,74 @@ const MAX_TOKEN: u64 = 1_024;
 const MAX_SNAPSHOT: u64 = 4 * 1024 * 1024;
 const SNAPSHOT_FILE: &str = "arise.log";
 
-pub async fn run(command: Option<&str>, args: impl Iterator<Item = String>) -> Result<(), String> {
-    let (mode, setup_api) = parse_mode(command, args)?;
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Setup {
+        api_url: Option<String>,
+    },
+    Enable,
+    Update,
+    UpdateRestart,
+    Apply,
+    Recovery,
+    Export,
+    BackendList,
+    BackendAdd {
+        name: String,
+        api_url: Option<String>,
+    },
+    Switch {
+        name: String,
+    },
+}
 
-    let uid = operator_uid()?;
-    if mode == "export" {
-        export_journal(&operator_dir()?, uid).await?;
-        println!("Saved ~/.arise/arise.log.");
-        return Ok(());
+impl Mode {
+    fn deploy_name(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Setup { .. } => "setup",
+            Self::Enable => "enable",
+            Self::Update => "update",
+            Self::UpdateRestart => "update-restart",
+            Self::Apply => "apply",
+            Self::Recovery => "recovery",
+            Self::Export | Self::BackendList | Self::BackendAdd { .. } | Self::Switch { .. } => {
+                return None
+            }
+        })
     }
-    let (config, token) = if matches!(mode, "enable" | "update" | "update-restart") {
+}
+
+pub async fn run(command: Option<&str>, args: impl Iterator<Item = String>) -> Result<(), String> {
+    let mode = parse_mode(command, args)?;
+    let uid = operator_uid()?;
+    match mode {
+        Mode::Export => {
+            export_journal(&operator_dir()?, uid).await?;
+            println!("Saved ~/.arise/arise.log.");
+            return Ok(());
+        }
+        Mode::BackendList => return backend::list(uid),
+        Mode::BackendAdd { name, api_url } => {
+            return backend::add(uid, &name, api_url.as_deref()).await
+        }
+        Mode::Switch { name } => return backend::switch(uid, &name).await,
+        _ => {}
+    }
+    let (mode_name, setup_api) = match mode {
+        Mode::Setup { api_url } => ("setup", api_url),
+        other => (
+            other.deploy_name().expect("deploy modes handled above"),
+            None,
+        ),
+    };
+    let (config, token) = if matches!(mode_name, "enable" | "update" | "update-restart") {
         (String::new(), String::new())
     } else {
-        load_operator_settings(mode, uid, setup_api.as_deref()).await?
+        load_operator_settings(mode_name, uid, setup_api.as_deref()).await?
     };
 
-    deploy(mode, &config, &token)?;
-    match mode {
+    deploy(mode_name, &config, &token)?;
+    match mode_name {
         "setup" | "enable" => println!("arise is enabled at boot and running. Send /status in your paired chat once startup completes."),
         "update" | "update-restart" => println!("arise was updated."),
         _ => println!("arise settings were applied."),
@@ -68,43 +120,61 @@ pub async fn run(command: Option<&str>, args: impl Iterator<Item = String>) -> R
     Ok(())
 }
 
-/// Returns the command mode and, for setup, an optional Bot API base URL.
+/// Parses one public command into its execution mode.
 fn parse_mode(
     command: Option<&str>,
     mut args: impl Iterator<Item = String>,
-) -> Result<(&'static str, Option<String>), String> {
-    let mut setup_api = None;
-    let mode = match (command, args.next()) {
-        (None | Some("setup"), None) => "setup",
-        (None | Some("setup"), Some(flag)) => {
-            if flag != "--api-url" {
-                return Err(USAGE.into());
+) -> Result<Mode, String> {
+    let mode = match command {
+        None | Some("setup") => {
+            let mut api_url = None;
+            if let Some(flag) = args.next() {
+                if flag != "--api-url" {
+                    return Err(USAGE.into());
+                }
+                api_url = Some(args.next().ok_or(USAGE)?);
             }
-            setup_api = Some(args.next().ok_or(USAGE)?);
-            "setup"
+            Mode::Setup { api_url }
         }
-        (Some("enable"), None) => "enable",
-        (Some("update"), None) => "update",
-        (Some("update"), Some(flag)) => {
-            if flag != "--restart" {
-                return Err(USAGE.into());
+        Some("enable") => Mode::Enable,
+        Some("update") => match args.next() {
+            None => Mode::Update,
+            Some(flag) if flag == "--restart" => Mode::UpdateRestart,
+            Some(_) => return Err(USAGE.into()),
+        },
+        Some("apply") => match args.next() {
+            None => Mode::Apply,
+            Some(flag) if flag == "--recovery" => Mode::Recovery,
+            Some(_) => return Err(USAGE.into()),
+        },
+        Some("logs") => match args.next() {
+            Some(flag) if flag == "--export" => Mode::Export,
+            _ => return Err(USAGE.into()),
+        },
+        Some("backend") => match (args.next().as_deref(), args.next()) {
+            (Some("list"), None) => Mode::BackendList,
+            (Some("add"), Some(name)) => {
+                let mut api_url = None;
+                if let Some(flag) = args.next() {
+                    if flag != "--api-url" {
+                        return Err(USAGE.into());
+                    }
+                    api_url = Some(args.next().ok_or(USAGE)?);
+                }
+                Mode::BackendAdd { name, api_url }
             }
-            "update-restart"
-        }
-        (Some("apply"), None) => "apply",
-        (Some("apply"), Some(flag)) => {
-            if flag != "--recovery" {
-                return Err(USAGE.into());
-            }
-            "recovery"
-        }
-        (Some("logs"), Some(flag)) if flag == "--export" => "export",
+            _ => return Err(USAGE.into()),
+        },
+        Some("switch") => match (args.next(), args.next()) {
+            (Some(name), None) => Mode::Switch { name },
+            _ => return Err(USAGE.into()),
+        },
         _ => return Err(USAGE.into()),
     };
     if args.next().is_some() {
         return Err(USAGE.into());
     }
-    Ok((mode, setup_api))
+    Ok(mode)
 }
 
 /// Returns the validated `(config, token)` texts from `~/.arise`, pairing first on initial setup.
@@ -192,25 +262,29 @@ fn private_operator_dir(meta: &fs::Metadata, uid: u32) -> bool {
 
 fn local_file(path: &Path, uid: u32, limit: u64) -> Result<String, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    local_file_named(path, uid, limit, &format!("~/.arise/{name}"))
+}
+
+fn local_file_named(path: &Path, uid: u32, limit: u64, display: &str) -> Result<String, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|_| format!("cannot open ~/.arise/{name}"))?;
+        .map_err(|_| format!("cannot open {display}"))?;
     let meta = file
         .metadata()
-        .map_err(|_| format!("cannot inspect ~/.arise/{name}"))?;
+        .map_err(|_| format!("cannot inspect {display}"))?;
     if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o777 != 0o600 || meta.len() > limit {
         return Err(format!(
-            "~/.arise/{name} must be your own regular mode-0600 file within its size limit"
+            "{display} must be your own regular mode-0600 file within its size limit"
         ));
     }
     let mut text = String::new();
     file.take(limit + 1)
         .read_to_string(&mut text)
-        .map_err(|_| format!("cannot read ~/.arise/{name}"))?;
+        .map_err(|_| format!("cannot read {display}"))?;
     if text.len() as u64 > limit {
-        return Err(format!("~/.arise/{name} is too large"));
+        return Err(format!("{display} is too large"));
     }
     Ok(text)
 }

@@ -9,13 +9,15 @@ Usage: arise [COMMAND]
 With no arguments, arise runs setup.
 
 Commands:
-  setup   Pair a private Telegram chat and install the boot service
-  enable  Enable the installed service at boot and start it now
-  update  Deploy this executable to an existing installation
-  apply   Deploy settings from ~/.arise
-  logs    Export a private snapshot of the arise.service journal
-  daemon  Run the recovery daemon in the foreground
-  help    Show help for arise or a command
+  setup    Pair a private Telegram chat and install the boot service
+  enable   Enable the installed service at boot and start it now
+  update   Deploy this executable to an existing installation
+  apply    Deploy settings from ~/.arise
+  backend  Manage saved Telegram backend profiles
+  switch   Switch the active Telegram backend by profile name
+  logs     Export a private snapshot of the arise.service journal
+  daemon   Run the recovery daemon in the foreground
+  help     Show help for arise or a command
 
 Options:
   -h, --help  Show help (also available after each command)";
@@ -77,6 +79,29 @@ grants. Restart a running service; leave a stopped one stopped.
 
 Options:
   --recovery  Apply recovery settings and replace their CLI-managed grants"
+        }
+        "backend" => {
+            "\
+Usage: arise backend <COMMAND>
+
+Manage saved Telegram backend profiles under ~/.arise/backends.
+
+Commands:
+  list                         List profiles and mark the active one
+  add NAME [--api-url URL]     Pair and save a profile without deploying
+
+The first profile filename is a lowercase name of 1-64 letters, digits, _ or -.
+Legacy ~/.arise/arise.toml and telegram_bot_token are copied into the
+`telegram` profile once, without changing the original files."
+        }
+        "switch" => {
+            "\
+Usage: arise switch NAME
+
+Validate the saved profile and token, compose a target config that preserves
+all host and recovery settings, deploy the executable, config and token in one
+transaction, and update ~/.arise on success. Changing the paired user or chat
+requires interactive confirmation. Recovery settings cannot change."
         }
         "logs" => {
             "\

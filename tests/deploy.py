@@ -25,20 +25,24 @@ TWO_SERVICES = CONFIG + b"service_units=['remote.service','worker@fallback.servi
 REMOTE_GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- remote.service\n"
 WORKER_GRANT = b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- worker@fallback.service\n"
 DAEMON = b"""#!/bin/sh
-[ "$1" = --check-apply ] || exit 99
-if [ "${4:-}" = --recovery ] && grep -q '^reboot_enabled=true$' "$3"; then
+case "$1" in
+    --check-apply) emit=0; [ "${4:-}" = --recovery ] && emit=1;;
+    --check-switch) emit=1;;
+    *) exit 99;;
+esac
+if [ "$emit" = 1 ] && grep -q '^reboot_enabled=true$' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot'
 fi
-if [ "${4:-}" = --recovery ] && grep -q '^lock_user=' "$3"; then
+if [ "$emit" = 1 ] && grep -q '^lock_user=' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/local/bin/arise --lock-session'
 fi
-if [ "${4:-}" = --recovery ] && grep -q '^app_user=' "$3"; then
+if [ "$emit" = 1 ] && grep -q '^app_user=' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/local/bin/arise --launch-app zen.desktop'
 fi
-if [ "${4:-}" = --recovery ] && grep -q '^service_units=.*remote\\.service' "$3"; then
+if [ "$emit" = 1 ] && grep -q '^service_units=.*remote\\.service' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- remote.service'
 fi
-if [ "${4:-}" = --recovery ] && grep -q '^service_units=.*worker@fallback\\.service' "$3"; then
+if [ "$emit" = 1 ] && grep -q '^service_units=.*worker@fallback\\.service' "$3"; then
     echo 'arise ALL=(root) NOPASSWD: /usr/bin/systemctl restart -- worker@fallback.service'
 fi
 """
@@ -136,11 +140,13 @@ class DeployTest(unittest.TestCase):
         self.mock("sudo", """
             [ "$*" = '-n -l -U arise' ] || exit 99
             grants="$BASE/etc/sudoers.d/arise-cli"
+            baseline="$BASE/unmanaged-grants"
             if [ -f "$BASE/broad-policy" ]; then
                 printf 'User arise may run the following commands on test:\\n    (root) NOPASSWD: ALL\\n'
-            elif [ -s "$grants" ]; then
+            elif [ -s "$grants" ] || [ -s "$baseline" ]; then
                 printf 'User arise may run the following commands on test:\\n'
-                sed 's/^arise ALL=/    /' "$grants"
+                if [ -s "$baseline" ]; then cat "$baseline"; fi
+                if [ -s "$grants" ]; then sed 's/^arise ALL=/    /' "$grants"; fi
             else
                 printf 'User arise is not allowed to run sudo on test.\\n'; exit 1
             fi
@@ -366,6 +372,87 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.grants.read_bytes(), REMOTE_GRANT)
         self.deploy("recovery", CONFIG, TOKEN)
         self.assertEqual(self.grants.read_bytes(), b"")
+
+    def test_switch_installs_binary_config_token_and_keeps_grants(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        restarts_before = (self.base / "restarts").read_text().count("restart\n")
+        switched = (
+            b"host_label='test'\nallowed_user_id=2\nallowed_chat_id=2\n"
+            b"telegram_api_url='https://new.example.com'\nreboot_enabled=true\n"
+        )
+        upgraded = DAEMON + b"\n# switched executable\n"
+        self.deploy("switch", switched, b"5678:new", upgraded)
+        self.assertEqual(self.binary.read_bytes(), upgraded)
+        self.assertEqual(self.config.read_bytes(), switched)
+        self.assertEqual(self.token.read_bytes(), b"5678:new")
+        self.assertEqual(self.grants.read_bytes(), GRANT)
+        self.assertTrue((self.base / "active").exists())
+        self.assertTrue(
+            (self.base / "restarts").read_text().count("restart\n") > restarts_before
+        )
+        self.assertEqual(
+            (self.base / "restart-executables").read_text().splitlines()[-1],
+            "/usr/local/bin/arise",
+        )
+
+    def test_switch_rolls_back_binary_config_token_and_grants_when_restart_fails(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        upgraded = DAEMON + b"\n# switch attempt\n"
+        (self.base / "fail-restart").touch()
+        switched = RECOVERY.replace(b"allowed_user_id=1", b"allowed_user_id=2")
+        self.deploy(
+            "switch",
+            switched,
+            b"5678:new",
+            upgraded,
+            success=False,
+        )
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertEqual(self.config.read_bytes(), RECOVERY)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertEqual(self.grants.read_bytes(), GRANT)
+        self.assertTrue((self.base / "active").exists())
+
+    def test_switch_rejects_mismatched_or_missing_managed_grants(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        switched = RECOVERY.replace(b"allowed_user_id=1", b"allowed_user_id=2")
+        self.grants.chmod(0o640)
+        self.grants.write_bytes(b"arise ALL=(root) NOPASSWD: /usr/bin/systemctl reboot\n# wrong\n")
+        error = self.deploy(
+            "switch", switched, b"5678:new", DAEMON + b"\n# switch\n", success=False
+        )
+        self.assertIn("do not match the switch target", error)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertEqual(self.config.read_bytes(), RECOVERY)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.grants.unlink()
+        error = self.deploy(
+            "switch", switched, b"5678:new", DAEMON + b"\n# switch\n", success=False
+        )
+        self.assertIn("missing managed sudo grants", error)
+        self.assertEqual(self.config.read_bytes(), RECOVERY)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertFalse(self.grants.exists())
+
+    def test_verify_grants_allows_unmanaged_host_grants_for_empty_and_nonempty_expected(self):
+        self.setup_service()
+        baseline = self.base / "unmanaged-grants"
+        baseline.write_text("    (root) NOPASSWD: /usr/bin/mintupdate\n")
+        # Empty expected grants with an unrelated host grant and no managed file yet.
+        self.deploy("switch", CONFIG, b"5678:new", DAEMON)
+        self.assertEqual(self.grants.read_bytes(), b"")
+        self.assertEqual(self.token.read_bytes(), b"5678:new")
+        # Non-empty expected grants still allow the unrelated host grant.
+        self.deploy("recovery", RECOVERY, b"6789:next")
+        self.assertEqual(self.grants.read_bytes(), GRANT)
+        switched = RECOVERY.replace(b"allowed_user_id=1", b"allowed_user_id=2")
+        self.deploy("switch", switched, b"7890:last", DAEMON)
+        self.assertEqual(self.grants.read_bytes(), GRANT)
+        self.assertEqual(self.token.read_bytes(), b"7890:last")
+        self.assertTrue(baseline.exists())
 
     def test_requires_loaded_exact_sudo_policy_and_restores_partial_apply(self):
         self.setup_service()

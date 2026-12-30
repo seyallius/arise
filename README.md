@@ -18,7 +18,7 @@ For local CLI help, run `arise --help` or `arise help COMMAND`.
    ~/.cargo/bin/arise
    ```
 
-3. Keep other polling clients stopped. Enter the token at the hidden prompt, choose a host label, then send the CLI’s challenge in the bot’s private chat. Setup gets your user and chat IDs from that message. For a Telegram-compatible server, pass its base URL with `~/.cargo/bin/arise setup --api-url https://example.com`.
+3. Keep other polling clients stopped. Enter the token at the hidden prompt, choose a host label, then send the CLI’s challenge in the bot’s private chat. Setup gets your user and chat IDs from that message. For a fresh Telegram-compatible server installation, pass its base URL with `~/.cargo/bin/arise setup --api-url https://example.com`.
 4. Approve administrator sudo access when prompted to install, start, and enable `arise.service` at boot. Send `/status` and `/help`. Recovery actions start disabled.
 
 To build from crates.io with Rust 1.88+, use `cargo install arise-recovery --locked` instead. See [installation alternatives](OPERATIONS.md#installation-alternatives) for manual downloads and custom paths. Native Windows is unsupported.
@@ -44,6 +44,32 @@ If Cargo reports an existing `arise` executable, see [upgrading from a local bui
 Edit `~/.arise/arise.toml` using the [sample config](packaging/arise.toml.sample), then run `~/.cargo/bin/arise apply`. To enable recovery actions, set `service_units` in `[systemd]` for the `/restart_service` menu, `reboot_enabled = true` for confirmed reboots, or `lock_user` to your Linux desktop account for `/lock`, then run `~/.cargo/bin/arise apply --recovery`. Use `service_unit` instead of `service_units` for an immediate restart. Existing top-level service settings still work as an alternative to `[systemd]`. See [settings and recovery actions](OPERATIONS.md#settings-and-recovery-actions) for local service discovery. `/lock` requests a lock only when that account has a unique active local graphical session. Remove `lock_user` and apply with `--recovery` to revoke the grant.
 
 For `/app`, set `user` and list the installed desktop `entries` in `[apps]` (for example, GoLand and Zen in the [sample config](packaging/arise.toml.sample)). Apply with `--recovery`, then send `/app`. Each button in the latest menu can be used once within 60 seconds of the menu being sent. The desktop account must already be logged in locally. See [desktop apps](OPERATIONS.md#desktop-apps) for prerequisites, legacy syntax and revocation.
+
+## Switch Telegram backend
+
+Save another bot backend without deploying it, then switch to it in one command:
+
+```sh
+~/.cargo/bin/arise backend add work --api-url https://tg.example.com
+~/.cargo/bin/arise backend list
+~/.cargo/bin/arise switch work
+```
+
+`backend add` asks for the token and pairs the new private chat, storing only the
+backend fields and token under `~/.arise/backends` (`0700` directory, `0600`
+files). Existing installs can add and switch without editing the TOML and token
+by hand; `setup --api-url` remains the fresh-install path. On first use, an
+existing `~/.arise/arise.toml` and `telegram_bot_token` are copied into a
+`telegram` profile, leaving the originals in place and setting the active
+pointer.
+
+`switch` validates the target token, preserves all host and recovery settings,
+and asks for explicit confirmation before changing paired user/chat IDs. It
+deploys the executable, config, token and verified grants as one transaction
+and restores the previous files and service on failure. Local `~/.arise` files
+change only after deployment succeeds. Recovery settings cannot change during
+a switch; use `apply --recovery` for those. See [backend profiles and
+switching](OPERATIONS.md#switching-telegram-backends) for details.
 
 See the [operator guide](OPERATIONS.md) for permissions, token rotation, legacy installs, and rollback. If the bot doesn’t reply, start with [troubleshooting](OPERATIONS.md#troubleshooting).
 

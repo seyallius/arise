@@ -1,5 +1,8 @@
 # Edit ~/.arise/arise.toml (mode 0600), then run arise apply.
 # The daemon reads the installed root-owned copy. Unknown keys are rejected.
+# To switch Telegram backends on an existing install, use `arise backend add NAME`
+# and `arise switch NAME` instead of hand-editing the backend fields below; profiles
+# live in ~/.arise/backends (0700). `arise setup --api-url URL` remains for fresh installs.
 
 # Short single-line name shown in replies.
 host_label = "workstation-01"
@@ -10,6 +13,7 @@ allowed_chat_id = 123456789
 
 # Optional: Bot API base URL for a Telegram-compatible server.
 # Default "https://api.telegram.org". Must be https without credentials, query or fragment.
+# `arise switch` replaces this along with the paired IDs from the chosen profile.
 # telegram_api_url = "https://api.telegram.org"
 
 # Optional: the Linux account whose active local graphical session /lock may lock.

@@ -58,6 +58,7 @@ async fn main() -> ExitCode {
     let result = match command {
         Some("daemon") => return daemon_entry(args).await,
         Some("--check-apply") => cli::check_apply(args),
+        Some("--check-switch") => cli::check_switch(args),
         Some(ops::LOCK_HELPER) if args.next().is_none() => lock::run().await,
         Some(ops::APP_HELPER) => match (args.next(), args.next()) {
             (Some(id), None) => app::request(&id).await,
