@@ -1,7 +1,8 @@
 # Operator guide
 
 See the [README](README.md) for first setup, updates, and everyday configuration. Run setup,
-update, and apply through your user-local `arise` (by default `~/.cargo/bin/arise` for Cargo).
+update, self-update, self-uninstall, apply, backend, and switch through your user-local `arise`
+(by default `~/.cargo/bin/arise` for Cargo).
 
 ## Installation alternatives
 
@@ -171,6 +172,25 @@ Remove individual entries to revoke their grants, or remove `[apps]` entirely
 (legacy syntax: remove `app_user` and all `[[apps]]` entries) to disable the command,
 then apply with `--recovery`.
 
+## Self-update
+
+`arise self-update [--check] [--restart]` downloads the latest release from the fixed
+[seyallius/arise](https://github.com/seyallius/arise) repository. It reads the latest release
+tag as semver and requires the exact asset `arise-linux-x86_64.tar.gz` with a GitHub asset
+`digest` of the form `sha256:<64 hex>`. The archive is limited to 32 MiB compressed and the
+extracted regular `arise-linux-x86_64/arise` executable to 32 MiB; missing, duplicate,
+malformed or oversized entries are rejected. The SHA-256 digest is verified before any
+privileged action. Requests use HTTPS only, trust only GitHub API/release-asset hosts,
+bound redirects and timeouts, and report sanitized errors without URLs or response bodies.
+
+`--check` only prints the current and latest versions and makes no changes. An up-to-date
+release exits successfully without downloading or deploying. Otherwise the verified bytes
+are staged in a sealed in-memory stream and deployed with the same `update` transaction and
+rollback rules as `arise update`, preserving settings, credentials, grants, boot enablement
+and the running or stopped state unless `--restart` is given. `--check` and `--restart`
+cannot be combined. Offline, malformed, unverified or failed deployments leave the previous
+installation unchanged.
+
 ## Update behavior and legacy installs
 
 `arise update` replaces the root-owned executable and restarts a running service or one
@@ -309,8 +329,35 @@ snapshot in place.
 
 ### Remove a standard deployment
 
-After verifying that the unit, account and files belong to this installation, an administrator can
-remove the deployed system files. Review any legacy `/etc/sudoers.d/arise` grants separately.
+Preview and remove a complete managed installation with `arise self-uninstall`:
+
+```sh
+~/.cargo/bin/arise self-uninstall --dry-run
+~/.cargo/bin/arise self-uninstall
+```
+
+Uninstall stops and disables `arise.service`, removes the shipped unit and reloads systemd,
+removes the managed executable, exact managed sudoers grants (validating the remaining policy
+with `visudo -c`), configuration and token, and removes the dedicated account and group only
+after confirming their expected shape and that no processes remain. It accepts only the exact
+shipped current or legacy unit, rejects drop-ins, customized units, unsafe ownership/symlinks
+and ambiguous partial installations, and restores files and the previous service state if a
+step fails before account removal. Legacy `/usr/local/bin/arised` and `/etc/sudoers.d/arise`
+entries are retired when managed; an untrusted legacy executable is left in place and reported.
+Unexpected files in `/etc/arise` are listed and the directory is kept. The root helper never
+touches `~/.arise`.
+
+`--dry-run` validates the same conditions and prints the planned removals and commands
+without changing anything. Without `--purge`, `~/.arise` is preserved and the CLI prints
+guidance for removing the user-local executable (for example `cargo uninstall arise-recovery`,
+or deleting a cargo-binstall/manually downloaded copy). With `--purge`, the CLI first asks for
+an interactive `yes` confirmation, performs the root uninstall, then removes `~/.arise` only
+if it is your own real mode-0700 directory with no symlink; otherwise it preserves it with a
+diagnostic.
+
+For an interrupted or partial installation that the CLI refuses, an administrator can review
+the exact shipped unit and account first, then remove only verified system artifacts. Review
+legacy `/etc/sudoers.d/arise` grants separately.
 
 ```sh
 sudo systemctl disable --now arise.service
@@ -323,6 +370,9 @@ sudo rm -rf /etc/arise && sudo systemctl daemon-reload && sudo userdel arise
 Check each of these:
 
 - [ ] With an existing managed installation, `arise enable` starts the service and enables it at boot.
+- [ ] `arise self-update --check` prints the current and latest versions without changing the installation, and `arise self-update` verifies and deploys a newer release while preserving settings, grants and the stopped/running state.
+- [ ] `arise self-uninstall --dry-run` lists the planned removals without changes; `arise self-uninstall` removes only a managed installation, preserves `~/.arise` unless `--purge` is confirmed, and refuses a customized unit or drop-in.
+- [ ] With a saved second backend profile, `arise switch` confirms a paired-ID change, deploys config and token in one transaction, updates local files only on success, and preserves recovery grants.
 - [ ] The service is active after a reboot, without anyone logging in, and sends a host-labeled ready message after startup drain.
 - [ ] It still answers after you log out of the desktop and with your VPN disconnected.
 - [ ] `/status` and `/uptime` answer from the authorized account. Messages from another account or a group get no reply.
@@ -353,7 +403,9 @@ python3 tests/deploy.py                         # temporary paths and fake servi
 2. Update the version in `Cargo.toml` and `Cargo.lock` as needed, and land the changes on
    `main`. Push a `v<VERSION>` tag on that commit, for example `v0.1.0`.
 3. The tag workflow verifies the version, tests and packages the crate, publishes to
-   crates.io, then publishes the Linux archive to GitHub Releases. Ordinary `main` pushes
+   crates.io, then publishes the Linux archive to GitHub Releases. Keep the asset name
+   `arise-linux-x86_64.tar.gz`; `self-update` requires GitHub's asset digest metadata for
+   that uploaded archive and refuses releases without a valid `sha256:` digest. Ordinary `main` pushes
    only run checks. Rerunning skips a registry version already in the index, uploads the
    archive if it is missing, and publishes any remaining draft after the archive is ready.
    A published release that already has the archive is left alone.

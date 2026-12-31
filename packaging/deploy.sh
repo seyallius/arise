@@ -6,6 +6,7 @@ export PATH LC_ALL
 umask 077
 mode=$1
 unit_contents=$2
+legacy_unit_contents=${5:-}
 config=/etc/arise/arise.toml
 token=/etc/arise/telegram_bot_token
 binary=/usr/local/bin/arise
@@ -13,6 +14,28 @@ legacy_binary=/usr/local/bin/arised
 unit=/etc/systemd/system/arise.service
 grants=/etc/sudoers.d/arise-cli
 legacy_grants=/etc/sudoers.d/arise
+install_kind=
+remove_grants=0
+remove_legacy_grants=0
+remove_legacy_binary=0
+leave_legacy_binary=0
+unexpected_config=0
+unexpected_config_paths=
+config_dir_mode=
+config_dir_uid=
+config_dir_gid=
+account_uid=
+account_gid=
+was_enabled=0
+service_changed=0
+unit_removed=0
+binary_removed=0
+legacy_binary_removed=0
+grants_removed=0
+legacy_grants_removed=0
+settings_removed=0
+config_dir_removed=0
+account_attempted=0
 
 fail() { echo "arise deployment: $*" >&2; exit 1; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
@@ -44,6 +67,162 @@ check_unit() {
     drop_ins=$(systemctl_value DropInPaths) || exit 1
     [ "$fragment" = "$unit" ] && [ -z "$drop_ins" ] ||
         fail "unexpected systemd unit or drop-in; review the existing installation before migrating"
+}
+validate_uninstall() {
+    case "$state:$substate" in
+        auto-restart:*|*:start|*:auto-restart|*:auto-restart-queued|*:stop*)
+            fail "cannot uninstall while arise.service is transitioning ($state/$substate); wait for it to settle and retry";;
+    esac
+    check_account
+    account_uid=$uid
+    account_gid=$gid
+    [ -d /etc/arise ] && trusted /etc/arise ||
+        fail "unsafe or missing /etc/arise; use a partial-installation review before uninstalling"
+    for path in "$config" "$token"; do
+        regular "$path" ||
+            fail "unsafe or missing system file: $path; review the partial installation before uninstalling"
+    done
+    [ "$(stat -c '%a:%g' -- "$token")" = 600:0 ] || fail "unsafe credential permissions"
+    regular "$unit" ||
+        fail "unsafe or missing systemd unit: $unit; review the partial installation before uninstalling"
+    if printf '%s' "$unit_contents" | cmp -s - "$unit"; then
+        install_kind=current
+        regular "$binary" && [ -x "$binary" ] ||
+            fail "unsafe or missing executable: $binary; review the partial installation before uninstalling"
+        if exists "$legacy_binary"; then
+            if regular "$legacy_binary" && [ -x "$legacy_binary" ]; then
+                remove_legacy_binary=1
+            else
+                leave_legacy_binary=1
+            fi
+        fi
+    elif printf '%s' "$legacy_unit_contents" | cmp -s - "$unit"; then
+        install_kind=legacy
+        regular "$legacy_binary" && [ -x "$legacy_binary" ] ||
+            fail "unsafe or missing legacy executable: $legacy_binary; review the partial installation before uninstalling"
+        if exists "$binary"; then
+            fail "ambiguous partial installation: $binary exists alongside the legacy unit; migrate with arise update before uninstalling"
+        fi
+    else
+        fail "custom systemd unit; review it before uninstalling"
+    fi
+    check_unit
+    if [ -d /etc/sudoers.d ]; then
+        trusted /etc/sudoers.d || fail "unsafe sudoers directory"
+        if exists "$grants"; then
+            regular "$grants" || fail "unsafe CLI-managed sudoers file"
+            remove_grants=1
+        fi
+        if exists "$legacy_grants"; then
+            regular "$legacy_grants" || fail "unsafe legacy sudoers file"
+            remove_legacy_grants=1
+        fi
+    else
+        if exists "$grants" || exists "$legacy_grants"; then
+            fail "unsafe or missing /etc/sudoers.d directory"
+        fi
+    fi
+    config_dir_mode=$(stat -c %a -- /etc/arise)
+    config_dir_uid=$(stat -c %u -- /etc/arise)
+    config_dir_gid=$(stat -c %g -- /etc/arise)
+    unexpected_config_paths=$(find /etc/arise -mindepth 1 -maxdepth 1 \
+        ! -name arise.toml ! -name telegram_bot_token -print) ||
+        fail "cannot inspect /etc/arise"
+    if [ -n "$unexpected_config_paths" ]; then unexpected_config=1; fi
+    if systemctl is-enabled --quiet arise.service; then was_enabled=1; fi
+}
+print_uninstall_plan() {
+    echo "arise uninstall (dry run): no changes will be made."
+    echo "would run: systemctl disable --now arise.service"
+    echo "would remove: $unit"
+    echo "would run: systemctl daemon-reload"
+    if [ "$install_kind" = legacy ]; then
+        echo "would remove: $legacy_binary"
+    else
+        echo "would remove: $binary"
+        if [ "$remove_legacy_binary" = 1 ]; then echo "would remove: $legacy_binary"; fi
+        if [ "$leave_legacy_binary" = 1 ]; then
+            echo "would leave in place: $legacy_binary (not a trusted regular executable)"
+        fi
+    fi
+    if [ "$remove_grants" = 1 ]; then echo "would remove: $grants"; fi
+    if [ "$remove_legacy_grants" = 1 ]; then echo "would remove: $legacy_grants"; fi
+    if [ "$remove_grants" = 1 ] || [ "$remove_legacy_grants" = 1 ]; then
+        echo "would run: visudo -c"
+    fi
+    echo "would remove: $config"
+    echo "would remove: $token"
+    if [ "$unexpected_config" = 1 ]; then
+        echo "would leave in place:"
+        printf '%s\n' "$unexpected_config_paths"
+        echo "would leave in place: /etc/arise (unexpected files remain)"
+    else
+        echo "would remove: /etc/arise (when empty)"
+    fi
+    echo "would check no running processes for arise with: pgrep -u $account_uid"
+    echo "would remove dedicated account and group: arise"
+}
+verify_no_processes() {
+    if pgrep -u "$account_uid" >/dev/null 2>&1; then
+        fail "the arise account still has running processes; stop them before uninstalling"
+    else
+        pgrep_status=$?
+    fi
+    [ "$pgrep_status" = 1 ] || fail "cannot verify that the arise account has no running processes"
+}
+restore_account() {
+    if ! getent group arise >/dev/null 2>&1; then
+        groupadd --system --gid "$account_gid" arise || return 1
+    fi
+    if ! getent passwd arise >/dev/null 2>&1; then
+        useradd --system --uid "$account_uid" --gid "$account_gid" \
+            --no-create-home --shell /usr/sbin/nologin arise || return 1
+    fi
+}
+rollback_uninstall() {
+    if [ "$settings_removed" = 1 ]; then
+        if [ "$config_dir_removed" = 1 ]; then
+            mkdir -- /etc/arise || result=1
+            if [ "$result" = 0 ]; then
+                chown "$config_dir_uid:$config_dir_gid" /etc/arise || result=1
+                chmod "$config_dir_mode" /etc/arise || result=1
+            fi
+        fi
+        mv -T -- "$settings_stage/previous-config" "$config" || result=1
+        mv -T -- "$settings_stage/previous-token" "$token" || result=1
+    fi
+    if [ "$binary_removed" = 1 ]; then
+        mv -T -- "$binary_stage/previous" "$binary" || result=1
+    fi
+    if [ "$legacy_binary_removed" = 1 ]; then
+        mv -T -- "$binary_stage/previous-legacy" "$legacy_binary" || result=1
+    fi
+    if [ "$legacy_grants_removed" = 1 ]; then
+        mv -T -- "$grants_stage/previous-legacy" "$legacy_grants" || result=1
+    fi
+    if [ "$grants_removed" = 1 ]; then
+        mv -T -- "$grants_stage/previous" "$grants" || result=1
+    fi
+    if [ "$unit_removed" = 1 ]; then
+        mv -T -- "$unit_stage/previous" "$unit" || result=1
+    fi
+    if [ "$account_attempted" = 1 ]; then
+        restore_account || result=1
+    fi
+    if [ "$unit_removed" = 1 ] || [ "$service_changed" = 1 ]; then
+        systemctl daemon-reload || result=1
+    fi
+    if [ "$service_changed" = 1 ]; then
+        if [ "$was_enabled" = 1 ]; then
+            systemctl enable arise.service || result=1
+        fi
+        if [ "$state" = active ] || [ "$state" = auto-restart ]; then
+            start_service restart || result=1
+        else
+            systemctl stop arise.service || result=1
+        fi
+    fi
+    [ "$result" = 0 ]
 }
 receive() {
     case "$2" in ''|*[!0-9]*) fail "invalid deployment stream";; esac
@@ -111,7 +290,9 @@ verify_grants() {
 }
 
 rollback() {
-    if [ "$mode" = setup ]; then
+    if [ "$mode" = uninstall ]; then
+        rollback_uninstall
+    elif [ "$mode" = setup ]; then
         if [ "$unit_installed" = 1 ]; then
             if [ "$service_attempted" = 1 ]; then
                 systemctl disable --now arise.service || return 1
@@ -238,7 +419,7 @@ case "$mode" in
             else
                 regular "$binary" || fail "unsafe or missing system file: $binary"
             fi
-        elif printf '%s' "$5" | cmp -s - "$unit"; then
+        elif printf '%s' "$legacy_unit_contents" | cmp -s - "$unit"; then
             case "$mode" in
                 update|update-restart) ;;
                 enable) fail "run arise update to migrate the legacy installation before enable";;
@@ -255,6 +436,9 @@ case "$mode" in
             fail "custom systemd unit; review and migrate it before using the CLI"
         fi
         check_unit
+        ;;
+    uninstall|uninstall-dry-run)
+        validate_uninstall
         ;;
     *) fail "invalid deployment mode";;
 esac
@@ -291,7 +475,15 @@ case "$mode" in
     switch)
         [ "$config_size" != 0 ] && [ "$token_size" != 0 ] && [ "$binary_size" != 0 ] ||
             fail "switch requires an executable, configuration and token";;
+    uninstall|uninstall-dry-run)
+        [ "$config_size:$token_size:$binary_size" = 0:0:0 ] ||
+            fail "uninstall does not accept configuration, token or executable data";;
 esac
+
+if [ "$mode" = uninstall-dry-run ]; then
+    print_uninstall_plan
+    exit 0
+fi
 
 settings_stage=
 binary_stage=
@@ -369,6 +561,81 @@ elif [ "$mode" = update ] || [ "$mode" = update-restart ]; then
         check_unit
     fi
     activate_if_needed
+elif [ "$mode" = uninstall ]; then
+    unit_stage=$(mktemp -d /etc/systemd/system/.arise-deploy.XXXXXXXX) ||
+        fail "could not create unit staging directory"
+    binary_stage=$(mktemp -d /usr/local/bin/.arise-deploy.XXXXXXXX) ||
+        fail "could not create executable staging directory"
+    settings_stage=$(mktemp -d /etc/.arise-deploy.XXXXXXXX) ||
+        fail "could not create settings staging directory"
+    if [ "$remove_grants" = 1 ] || [ "$remove_legacy_grants" = 1 ]; then
+        grants_stage=$(mktemp -d /etc/sudoers.d/.arise-deploy.XXXXXXXX) ||
+            fail "could not create grants staging directory"
+    fi
+    service_changed=1
+    systemctl disable --now arise.service ||
+        fail "could not stop and disable arise.service; inspect the journal"
+    echo "arise.service stopped and disabled."
+    mv -T -- "$unit" "$unit_stage/previous" || fail "could not stage systemd unit removal"
+    unit_removed=1
+    systemctl daemon-reload || fail "could not reload systemd"
+    if [ "$install_kind" = legacy ]; then
+        mv -T -- "$legacy_binary" "$binary_stage/previous-legacy" ||
+            fail "could not stage legacy executable removal"
+        legacy_binary_removed=1
+    else
+        mv -T -- "$binary" "$binary_stage/previous" ||
+            fail "could not stage executable removal"
+        binary_removed=1
+        if [ "$remove_legacy_binary" = 1 ]; then
+            mv -T -- "$legacy_binary" "$binary_stage/previous-legacy" ||
+                fail "could not stage legacy executable removal"
+            legacy_binary_removed=1
+        fi
+    fi
+    if [ "$remove_grants" = 1 ]; then
+        cp -p -- "$grants" "$grants_stage/previous" ||
+            fail "could not back up CLI-managed sudoers file"
+        grants_removed=1
+        rm -f -- "$grants" || fail "could not remove CLI-managed sudoers file"
+    fi
+    if [ "$remove_legacy_grants" = 1 ]; then
+        cp -p -- "$legacy_grants" "$grants_stage/previous-legacy" ||
+            fail "could not back up legacy sudoers file"
+        legacy_grants_removed=1
+        rm -f -- "$legacy_grants" || fail "could not remove legacy sudoers file"
+    fi
+    if [ "$grants_removed" = 1 ] || [ "$legacy_grants_removed" = 1 ]; then
+        visudo -c >/dev/null 2>&1 ||
+            fail "the remaining sudoers policy did not pass visudo"
+    fi
+    cp -p -- "$config" "$settings_stage/previous-config" ||
+        fail "could not back up configuration"
+    cp -p -- "$token" "$settings_stage/previous-token" ||
+        fail "could not back up credential"
+    settings_removed=1
+    rm -f -- "$config" "$token" || fail "could not remove configuration or credential"
+    if rmdir -- /etc/arise 2>/dev/null; then
+        config_dir_removed=1
+    elif [ "$unexpected_config" = 1 ]; then
+        echo "arise uninstall: unexpected files remain in /etc/arise; left in place:"
+        printf '%s\n' "$unexpected_config_paths"
+    else
+        echo "arise uninstall: /etc/arise is not empty; left in place."
+    fi
+    check_account
+    [ "$uid" = "$account_uid" ] && [ "$gid" = "$account_gid" ] ||
+        fail "the dedicated service account changed during uninstall"
+    verify_no_processes
+    account_attempted=1
+    userdel arise || fail "could not remove the dedicated arise account"
+    if getent group arise >/dev/null 2>&1; then
+        groupdel arise || fail "could not remove the dedicated arise group"
+    fi
+    if [ "$leave_legacy_binary" = 1 ]; then
+        echo "arise uninstall: left $legacy_binary in place; it is not a trusted regular executable."
+    fi
+    echo "Removed the managed arise system installation and dedicated account."
 else
     manage_grants=0
     if [ "$mode" = recovery ]; then

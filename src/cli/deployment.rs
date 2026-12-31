@@ -5,6 +5,25 @@ use super::*;
 pub(super) fn deploy(mode: &str, config: &str, token: &str) -> Result<(), String> {
     let payload = deployment_payload(mode, config, token)
         .map_err(|_| "could not stage deployment data in memory")?;
+    run_deploy(mode, payload)
+}
+
+pub(super) fn deploy_downloaded(mode: &str, binary: &[u8]) -> Result<(), String> {
+    if binary.is_empty() {
+        return Err("downloaded executable is empty".into());
+    }
+    let payload = deployment_payload_with(mode, "", "", Some(binary))
+        .map_err(|_| "could not stage deployment data in memory")?;
+    run_deploy(mode, payload)
+}
+
+pub(super) fn deploy_uninstall(mode: &str) -> Result<(), String> {
+    let payload = deployment_payload_with(mode, "", "", None)
+        .map_err(|_| "could not stage deployment data in memory")?;
+    run_deploy(mode, payload)
+}
+
+fn run_deploy(mode: &str, payload: File) -> Result<(), String> {
     let pid = std::process::id().to_string();
     let fd = payload.as_raw_fd().to_string();
     println!("Requesting administrator sudo for system deployment.");
@@ -30,6 +49,15 @@ pub(super) fn deploy(mode: &str, config: &str, token: &str) -> Result<(), String
 }
 
 pub(super) fn deployment_payload(mode: &str, config: &str, token: &str) -> io::Result<File> {
+    deployment_payload_with(mode, config, token, None)
+}
+
+pub(super) fn deployment_payload_with(
+    mode: &str,
+    config: &str,
+    token: &str,
+    supplied_binary: Option<&[u8]>,
+) -> io::Result<File> {
     // Keep the credential out of sudo's argv and I/O log, including when log_stdin is on.
     // SAFETY: the name is NUL-terminated; a successful call returns a new owned fd.
     let fd = unsafe {
@@ -43,17 +71,32 @@ pub(super) fn deployment_payload(mode: &str, config: &str, token: &str) -> io::R
     }
     // SAFETY: fd is valid and ownership has not been transferred.
     let mut payload = unsafe { File::from_raw_fd(fd) };
-    let mut binary = matches!(mode, "setup" | "update" | "update-restart" | "switch")
-        .then(|| File::open("/proc/self/exe"))
-        .transpose()?;
-    let size = match &binary {
-        Some(file) => file.metadata()?.len(),
+    let opens_current = matches!(mode, "setup" | "update" | "update-restart" | "switch");
+    let mut binary = None;
+    let size = match supplied_binary {
+        Some(bytes) => {
+            if !matches!(mode, "update" | "update-restart") {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "mode does not accept an executable",
+                ));
+            }
+            bytes.len() as u64
+        }
+        None if opens_current => {
+            let file = File::open("/proc/self/exe")?;
+            let length = file.metadata()?.len();
+            binary = Some(file);
+            length
+        }
         None => 0,
     };
     writeln!(payload, "{} {} {size}", config.len(), token.len())?;
     payload.write_all(config.as_bytes())?;
     payload.write_all(token.as_bytes())?;
-    if let Some(file) = &mut binary {
+    if let Some(bytes) = supplied_binary {
+        payload.write_all(bytes)?;
+    } else if let Some(file) = &mut binary {
         if io::copy(file, &mut payload)? != size {
             return Err(io::Error::other("executable changed during staging"));
         }

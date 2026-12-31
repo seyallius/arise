@@ -28,6 +28,10 @@ fn displays_root_and_public_command_help() {
         ("setup", "Initial setup requires recovery actions disabled"),
         ("enable", "start it now"),
         ("update", "--restart"),
+        ("self-update", "--check"),
+        ("self-update", "--restart"),
+        ("self-uninstall", "--dry-run"),
+        ("self-uninstall", "--purge"),
         ("apply", "--recovery"),
         ("backend", "add NAME"),
         ("switch", "switch NAME"),
@@ -43,6 +47,40 @@ fn displays_root_and_public_command_help() {
         assert!(text.contains(detail));
         assert_eq!(text, help(&[command, "--help"]));
         assert_eq!(text, help(&[command, "-h"]));
+    }
+}
+
+#[test]
+fn rejects_invalid_self_management_flags_without_echoing_them() {
+    for (args, detail) in [
+        (
+            &["self-update", "--check", "--restart"][..],
+            "cannot combine",
+        ),
+        (
+            &["self-update", "--bogus", "SECRET"],
+            "Usage: arise self-update",
+        ),
+        (
+            &["self-update", "--check", "--check"],
+            "Usage: arise self-update",
+        ),
+        (
+            &["self-uninstall", "--bogus", "SECRET"],
+            "Usage: arise self-uninstall",
+        ),
+        (
+            &["self-uninstall", "--purge", "--purge"],
+            "Usage: arise self-uninstall",
+        ),
+    ] {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(detail), "{args:?}: {stderr}");
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains("SECRET"));
+        }
     }
 }
 

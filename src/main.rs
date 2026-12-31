@@ -11,6 +11,7 @@ mod dispatch;
 mod fakes;
 mod lock;
 mod ops;
+mod self_update;
 mod telegram;
 
 use config::Config;

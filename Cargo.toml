@@ -21,11 +21,14 @@ name = "arise"
 path = "src/main.rs"
 
 [dependencies]
+flate2 = "1"
 libc = "0.2"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "time"] }
 toml = "0.8"
 tracing = "0.1"
