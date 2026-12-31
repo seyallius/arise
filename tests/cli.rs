@@ -29,6 +29,8 @@ fn displays_root_and_public_command_help() {
         ("enable", "start it now"),
         ("update", "--restart"),
         ("apply", "--recovery"),
+        ("backend", "add NAME"),
+        ("switch", "switch NAME"),
         ("logs", "--export"),
         ("daemon", "--token-file PATH"),
         ("help", "Show root help by default"),
@@ -51,6 +53,7 @@ fn rejects_unknown_and_internal_help_targets_without_echoing_arguments() {
         &["help", "--lock-session"],
         &["--lock-session", "--help"],
         &["--check-apply", "--help"],
+        &["--check-switch", "--help"],
         &["daemon", "--config", "--help", "123456:SECRET"],
         &["daemon", "--token-file", "-h", "123456:SECRET"],
     ] {

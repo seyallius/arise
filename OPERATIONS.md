@@ -50,7 +50,7 @@ A successful reboot request does not prove that the desktop recovered: check wit
 
 ## Limits
 
-The daemon needs outbound DNS and HTTPS to `api.telegram.org` by default. Set `telegram_api_url` in `~/.arise/arise.toml` to use a Telegram-compatible https server; `arise setup` still pairs through `api.telegram.org`, so clone users apply the setting afterwards. It cannot help in these cases:
+The daemon needs outbound DNS and HTTPS to `api.telegram.org` by default. Use a Telegram-compatible https server through `arise setup --api-url URL` on a fresh install, or `arise backend add NAME --api-url URL` followed by `arise switch NAME` on an existing install. It cannot help in these cases:
 
 - the host is frozen, powered off or offline;
 - Telegram is unreachable from the host;
@@ -91,10 +91,14 @@ and recovery grants.
 
 For `arise apply --recovery`, the CLI validates the full sudoers policy, confirms it includes
 the managed file, and compares the daemon account's effective `sudo -l` permissions to the selected exact commands without
-executing them. If this check is unavailable or finds additional grants, apply fails. Use
+executing them. The deployment holds the root lock, temporarily moves the managed grants file aside to capture the
+host's unmanaged sudo baseline (for example unrelated Linux Mint `mintdrivers`/`mintupdate` grants), and requires the
+effective grants to equal that baseline plus the exact managed grants. A missing managed file fails safely. If this
+check is unavailable or finds a mismatch, apply fails. Use
 the same command after removing a unit from `service_units`, removing `service_unit` or
 `lock_user`, or setting `reboot_enabled = false`, to revoke the corresponding grants.
-Disable recovery before changing the paired user or chat.
+Disable recovery before changing the paired user or chat with `apply`; `arise switch` handles paired-ID changes through
+profiles with explicit confirmation while keeping recovery settings unchanged.
 
 To find candidate system units locally on the host, run
 `systemctl list-unit-files --type=service` and check the exact name with
@@ -196,12 +200,13 @@ confirming where it came from.
   renaming the directory to an unused private location, then rerun setup. If setup was killed
   before publication, an unpublished `~/.arise-setup.*` directory may contain a token; remove
   it only after confirming the associated setup is no longer running.
-- **Update or apply:** A reported deployment failure restores the previous installed files
-  and, if a restart was attempted, tries to bring back the previously running service with
-  those files, including if it was waiting for an automatic restart. Fix the issue and rerun
-  the command. If the service remains stopped, inspect
-  `journalctl -u arise.service`. Once ready to start it, run `arise update --restart`;
-  ordinary `arise update` and `arise apply` leave a stopped service stopped.
+- **Update, apply or switch:** A reported deployment failure restores the previous installed
+  files and, if a restart was attempted, tries to bring back the previously running service with
+  those files, including if it was waiting for an automatic restart. A failed `switch` restores
+  the previous executable, config, token and grants, and leaves `~/.arise` local files and the
+  active pointer unchanged. Fix the issue and rerun the command. If the service remains stopped,
+  inspect `journalctl -u arise.service`. Once ready to start it, run `arise update --restart`;
+  ordinary `arise update`, `arise apply` and `arise switch` leave a stopped service stopped.
 - **Interrupted or incomplete rollback:** A power loss, forced kill, or failed rollback can
   leave root-owned `.arise-deploy.*` staging directories. An administrator should inspect
   the journal, service (`systemctl status arise.service`), and the paths reported by the CLI.
@@ -209,7 +214,9 @@ confirming where it came from.
   stopping/disabling the unit, backing up and retiring the partial system artifacts below,
   and rerunning `arise`. For an interrupted update or apply, stop the service before manually
   restoring `previous` (executable or grants) and `previous-config` / `previous-token` from
-  their respective staging directories. During a legacy migration, `previous` in the
+  their respective staging directories. For an interrupted switch, also preserve the managed
+  sudoers file and verify the effective grants against the unmanaged host baseline after
+  restoring owners and modes. During a legacy migration, `previous` in the
   systemd staging directory is the legacy unit; restore it with the original `arised`
   executable still in place, reload systemd, then retire only the new executable created
   by the failed migration. Preserve owners and modes, validate the full
@@ -222,12 +229,56 @@ confirming where it came from.
   - In @BotFather, use `/revoke` (or `/token`), or use your compatible server's bot UI.
   - Edit `~/.arise/telegram_bot_token` in place with a local editor; keep mode 0600.
   - Run `arise apply`. If the token is for a different bot, open its private chat again before sending commands.
+  - If the active backend came from a saved profile, also update that profile's
+    `<name>.token` (mode 0600) or save the rotated token as a new profile with
+    `arise backend add` and switch to it.
 - **Switching Telegram backends:**
-  - If recovery actions are enabled, remove them and run `arise apply --recovery` first; the paired IDs cannot change while recovery is enabled. Re-enable them afterwards.
-  - Set or remove `telegram_api_url` in `~/.arise/arise.toml` and update `allowed_user_id` and `allowed_chat_id` for the new server. Remove the key to return to `api.telegram.org`.
-  - Replace `~/.arise/telegram_bot_token` with the new bot's token; keep mode 0600.
-  - Run `arise apply`. `arise setup --api-url` only runs on a fresh install; for an existing one, edit the files instead.
-  - To discover the new IDs, call `getUpdates` on that server after messaging the bot privately and use `from.id` and `chat.id`.
+  Use profiles and `arise switch`; it is the supported path for changing
+  backends on an existing installation. Operator profiles live in
+  `~/.arise/backends` (mode 0700), with `<name>.toml` and `<name>.token` mode
+  0600 and an active pointer in `~/.arise/active_backend` (mode 0600). Profile
+  names are 1–64 lowercase ASCII letters, digits, `_` or `-`, starting with a
+  letter or digit.
+  - Save a backend without deploying it:
+    ```sh
+    arise backend add work --api-url https://tg.example.com
+    arise backend list
+    ```
+    `backend add` prompts for the token (hidden), validates it, and pairs the
+    user/chat IDs through the same private-chat challenge as setup. It rejects
+    an existing profile name without overwriting it and sets the active pointer
+    only when none exists. `--api-url` defaults to `https://api.telegram.org`.
+  - Switch to a saved profile:
+    ```sh
+    arise switch work
+    ```
+    Preflight validates the profile and token against its Bot API `getMe`
+    endpoint, reads `~/.arise/arise.toml`, and composes a target config that
+    replaces only `telegram_api_url`, `allowed_user_id` and `allowed_chat_id`,
+    preserving comments and every host/recovery setting. If the paired user or
+    chat ID changes, it asks for explicit interactive confirmation. Recovery
+    settings must stay unchanged; `switch` cannot enable or change recovery
+    actions, and the deployment helper rejects such a change. Use
+    `apply --recovery` first or afterwards for recovery settings.
+  - The privileged transaction stages the executable, config, token and expected
+    grants, runs the internal `--check-switch` validation (strict TOML,
+    installed service units, GTK launcher prerequisites when needed), verifies
+    the existing managed grants match the expected grants, verifies effective
+    `sudo -l -U arise` grants against an unmanaged host baseline, and restarts
+    the running service. On any failure it restores the previous executable,
+    config, token, grants and service state. Local `~/.arise/arise.toml`,
+    `telegram_bot_token` and `active_backend` are updated only after deployment
+    succeeds; a failed switch leaves them unchanged.
+  - **Legacy migration and backups:** the first backend command or `switch`
+    on an installation without profiles copies the existing
+    `~/.arise/arise.toml` and `telegram_bot_token` into a `telegram` profile
+    and sets it active. The originals are never removed or overwritten, so they
+    remain as a local backup; the profile copy contains only the normalized
+    effective API URL and paired IDs, while the token is stored separately.
+    Existing profiles are never overwritten by `backend add`.
+  - `arise setup --api-url URL` still works for fresh installations. Existing
+    installations should use `backend add` plus `switch` instead of hand-editing
+    the token and backend fields.
 - **Foreground development:** run `arise daemon --config ./arise.toml --token-file ./token`, with the token file at mode 0600.
 
 ### Logs

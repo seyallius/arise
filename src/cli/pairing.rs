@@ -50,7 +50,7 @@ fn pairing_ids(update: &Update, challenge: &str, issued: i64, now: i64) -> Optio
     Some((message.from.as_ref()?.id, message.chat.id))
 }
 
-fn pair_error(error: ApiError) -> String {
+pub(super) fn pair_error(error: ApiError) -> String {
     match error {
         ApiError::Unauthorized => "Telegram rejected the token",
         ApiError::Conflict => "pairing requires a bot without a webhook or another polling client",

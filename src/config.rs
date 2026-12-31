@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::{ops::RangeInclusive, path::Path, time::Duration};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/arise/arise.toml";
+pub const DEFAULT_API_URL: &str = "https://api.telegram.org";
 pub const MAX_CONFIG: u64 = 65_536;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_UNIT_LEN: usize = 255;
@@ -117,6 +118,53 @@ impl Config {
             None => &self.service_units,
         }
     }
+}
+
+/// Backend-only fields stored in an operator profile under `~/.arise/backends`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub telegram_api_url: String,
+    pub allowed_user_id: i64,
+    pub allowed_chat_id: i64,
+}
+
+impl Profile {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let raw: RawProfile =
+            toml::from_str(text).map_err(|e| format!("invalid backend profile: {e}"))?;
+        Ok(Self {
+            telegram_api_url: normalize_api_url(&raw.telegram_api_url)?,
+            allowed_user_id: raw.allowed_user_id,
+            allowed_chat_id: raw.allowed_chat_id,
+        })
+    }
+
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            telegram_api_url: config
+                .telegram_api_url
+                .clone()
+                .unwrap_or_else(|| DEFAULT_API_URL.to_owned()),
+            allowed_user_id: config.allowed_user_id,
+            allowed_chat_id: config.allowed_chat_id,
+        }
+    }
+
+    pub fn render(&self) -> String {
+        let url = toml::Value::String(self.telegram_api_url.clone());
+        format!(
+            "telegram_api_url = {url}\nallowed_user_id = {}\nallowed_chat_id = {}\n",
+            self.allowed_user_id, self.allowed_chat_id
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProfile {
+    telegram_api_url: String,
+    allowed_user_id: i64,
+    allowed_chat_id: i64,
 }
 
 #[derive(Deserialize)]

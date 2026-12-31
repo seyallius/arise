@@ -74,26 +74,40 @@ activate_if_needed() {
         *) echo "arise.service was stopped and was not started.";;
     esac
 }
+capture_grants() {
+    if [ "$1" = 1 ] &&
+        printf '%s\n' "$2" | grep -Eq '^User arise is not allowed to run sudo on [^[:space:]]+\.$'; then
+        : >"$3"
+    elif [ "$1" = 0 ]; then
+        printf '%s\n' "$2" |
+            awk '/^User arise may run the following commands on / { listing = 1; next }
+                listing && NF { sub(/^[[:space:]]+/, ""); print }' |
+            sort >"$3"
+    else
+        fail "cannot verify effective sudo grants for arise"
+    fi
+}
 verify_grants() {
     policy=$(visudo -c 2>&1) || fail "the full sudoers policy did not pass visudo"
     printf '%s\n' "$policy" | grep -Fxq "$grants: parsed OK" ||
         fail "the full sudoers policy does not include $grants"
+    exists "$grants" ||
+        fail "missing managed sudo grants file $grants; cannot verify the unmanaged baseline"
+    regular "$grants" || fail "unsafe CLI-managed sudoers file"
+    mv -T -- "$grants" "$grants_stage/managed-aside" ||
+        fail "cannot temporarily move managed sudo grants for baseline verification"
     listing_status=0
     listing=$(sudo -n -l -U arise 2>&1) || listing_status=$?
-    if [ ! -s "$1" ]; then
-        [ "$listing_status" = 1 ] &&
-            printf '%s\n' "$listing" | grep -Eq '^User arise is not allowed to run sudo on [^[:space:]]+\.$' ||
-            fail "cannot verify that the arise account has no effective sudo grants"
-    else
-        [ "$listing_status" = 0 ] || fail "cannot list effective sudo grants for arise"
-        sed 's/^arise ALL=//' "$1" | sort >"$grants_stage/expected"
-        printf '%s\n' "$listing" |
-            awk '/^User arise may run the following commands on / { listing = 1; next }
-                listing && NF { sub(/^[[:space:]]+/, ""); print }' |
-            sort >"$grants_stage/effective"
-        cmp -s "$grants_stage/expected" "$grants_stage/effective" ||
-            fail "effective sudo grants for arise differ from the exact selected commands"
-    fi
+    mv -T -- "$grants_stage/managed-aside" "$grants" ||
+        fail "cannot restore managed sudo grants after baseline verification"
+    capture_grants "$listing_status" "$listing" "$grants_stage/baseline"
+    sed 's/^arise ALL=//' "$1" | sort >"$grants_stage/expected"
+    listing_status=0
+    listing=$(sudo -n -l -U arise 2>&1) || listing_status=$?
+    capture_grants "$listing_status" "$listing" "$grants_stage/effective"
+    sort "$grants_stage/baseline" "$grants_stage/expected" >"$grants_stage/combined"
+    cmp -s "$grants_stage/combined" "$grants_stage/effective" ||
+        fail "effective sudo grants for arise differ from the exact selected commands plus unmanaged host grants"
 }
 
 rollback() {
@@ -210,7 +224,7 @@ case "$mode" in
         [ -z "$fragment" ] && [ -z "$drop_ins" ] ||
             fail "another systemd unit or drop-in already exists"
         ;;
-    enable|update|update-restart|apply|recovery)
+    enable|update|update-restart|apply|recovery|switch)
         check_account
         [ -d /etc/arise ] && trusted /etc/arise || fail "unsafe or missing /etc/arise"
         for path in "$unit" "$config" "$token"; do
@@ -228,6 +242,7 @@ case "$mode" in
             case "$mode" in
                 update|update-restart) ;;
                 enable) fail "run arise update to migrate the legacy installation before enable";;
+                switch) fail "run arise update to migrate the legacy installation before switch";;
                 *) fail "run arise update to migrate the legacy installation before apply";;
             esac
             regular "$legacy_binary" && [ -x "$legacy_binary" ] ||
@@ -251,7 +266,7 @@ if [ "$mode" = enable ]; then
     exit 0
 fi
 
-if [ "$mode" = recovery ]; then
+if [ "$mode" = recovery ] || [ "$mode" = switch ]; then
     [ -d /etc/sudoers.d ] && trusted /etc/sudoers.d || fail "unsafe sudoers directory"
     if exists "$legacy_grants"; then
         fail "legacy recovery grants are managed separately; have an administrator review the migration"
@@ -273,6 +288,9 @@ IFS=' ' read -r config_size token_size binary_size extra || fail "missing deploy
 case "$mode" in
     update|update-restart) [ "$config_size:$token_size" = 0:0 ] || fail "update does not accept settings";;
     apply|recovery) [ "$binary_size" = 0 ] || fail "apply does not accept an executable";;
+    switch)
+        [ "$config_size" != 0 ] && [ "$token_size" != 0 ] && [ "$binary_size" != 0 ] ||
+            fail "switch requires an executable, configuration and token";;
 esac
 
 settings_stage=
@@ -288,7 +306,7 @@ service_attempted=0
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
 
-if [ "$mode" = setup ] || [ "$mode" = apply ] || [ "$mode" = recovery ]; then
+if [ "$mode" = setup ] || [ "$mode" = apply ] || [ "$mode" = recovery ] || [ "$mode" = switch ]; then
     # First setup stages in /etc until the final directory is ready.
     settings_parent=/etc
     if [ "$mode" != setup ]; then settings_parent=/etc/arise; fi
@@ -302,7 +320,7 @@ if [ "$mode" = setup ] || [ "$mode" = apply ] || [ "$mode" = recovery ]; then
         fail "configuration or credential is empty"
 fi
 
-if [ "$mode" = setup ] || [ "$mode" = update ] || [ "$mode" = update-restart ]; then
+if [ "$mode" = setup ] || [ "$mode" = update ] || [ "$mode" = update-restart ] || [ "$mode" = switch ]; then
     binary_stage=$(mktemp -d /usr/local/bin/.arise-deploy.XXXXXXXX)
     receive "$binary_stage/arise" "$binary_size"
     [ -s "$binary_stage/arise" ] || fail "executable is empty"
@@ -352,7 +370,9 @@ elif [ "$mode" = update ] || [ "$mode" = update-restart ]; then
     fi
     activate_if_needed
 else
+    manage_grants=0
     if [ "$mode" = recovery ]; then
+        manage_grants=1
         grants_stage=$(mktemp -d /etc/sudoers.d/.arise-deploy.XXXXXXXX)
         "$binary" --check-apply "$config" "$settings_stage/arise.toml" --recovery \
             >"$grants_stage/arise-cli" ||
@@ -360,6 +380,25 @@ else
         chmod 0440 "$grants_stage/arise-cli"
         visudo -cf "$grants_stage/arise-cli" ||
             fail "exact recovery grants failed validation"
+        if [ -f "$grants" ]; then cp -p -- "$grants" "$grants_stage/previous"; fi
+    elif [ "$mode" = switch ]; then
+        manage_grants=1
+        grants_stage=$(mktemp -d /etc/sudoers.d/.arise-deploy.XXXXXXXX)
+        "$binary_stage/arise" --check-switch "$config" "$settings_stage/arise.toml" \
+            >"$grants_stage/arise-cli" ||
+            fail "settings rejected; update older daemons before trying switch"
+        chmod 0440 "$grants_stage/arise-cli"
+        visudo -cf "$grants_stage/arise-cli" ||
+            fail "exact recovery grants failed validation"
+        if exists "$grants"; then
+            regular "$grants" || fail "unsafe CLI-managed sudoers file"
+            cmp -s -- "$grants" "$grants_stage/arise-cli" ||
+                fail "existing managed sudo grants do not match the switch target; run arise apply --recovery first"
+        elif [ -s "$grants_stage/arise-cli" ]; then
+            fail "missing managed sudo grants for the switch target; run arise apply --recovery first"
+        fi
+        cp -p -- "$binary" "$binary_stage/previous" ||
+            fail "cannot back up the installed executable"
         if [ -f "$grants" ]; then cp -p -- "$grants" "$grants_stage/previous"; fi
     else
         "$binary" --check-apply "$config" "$settings_stage/arise.toml" ||
@@ -370,15 +409,19 @@ else
     cp -p -- "$config" "$settings_stage/previous-config"
     cp -p -- "$token" "$settings_stage/previous-token"
     quiesce_retry
-    if [ "$mode" = recovery ]; then
-        # A partial apply must not leave the old grants behind for the new configuration.
+    if [ "$manage_grants" = 1 ]; then
+        # A partial recovery or switch must not leave the old grants behind.
         grants_installed=1
         rm -f -- "$grants"
+    fi
+    if [ "$mode" = switch ]; then
+        binary_installed=1
+        mv -T -- "$binary_stage/arise" "$binary"
     fi
     settings_installed=1
     mv -T -- "$settings_stage/arise.toml" "$config"
     mv -T -- "$settings_stage/telegram_bot_token" "$token"
-    if [ "$mode" = recovery ]; then
+    if [ "$manage_grants" = 1 ]; then
         cp -p -- "$grants_stage/arise-cli" "$grants_stage/install"
         mv -T -- "$grants_stage/install" "$grants"
         verify_grants "$grants_stage/arise-cli"

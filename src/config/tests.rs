@@ -169,6 +169,32 @@ fn validates_unit_names() {
 }
 
 #[test]
+fn profiles_are_strict_and_normalize_the_effective_api_url() {
+    let profile = Profile::parse(
+        "telegram_api_url = 'https://tg.example.com/api/'\nallowed_user_id = 1\nallowed_chat_id = 2\n",
+    )
+    .unwrap();
+    assert_eq!(
+        profile,
+        Profile {
+            telegram_api_url: "https://tg.example.com/api".into(),
+            allowed_user_id: 1,
+            allowed_chat_id: 2,
+        }
+    );
+    assert_eq!(Profile::parse(&profile.render()).unwrap(), profile);
+    for bad in [
+        "allowed_user_id = 1\nallowed_chat_id = 2\n",
+        "telegram_api_url = 'http://tg.example.com'\nallowed_user_id = 1\nallowed_chat_id = 2\n",
+        "telegram_api_url = 'https://tg.example.com'\nallowed_user_id = 1\nallowed_chat_id = 2\nextra = 3\n",
+        "telegram_api_url = 'https://tg.example.com'\nallowed_user_id = 1\n",
+        "telegram_api_url = 'https://tg.example.com'\nallowed_user_id = '1'\nallowed_chat_id = 2\n",
+    ] {
+        assert!(Profile::parse(bad).is_err(), "accepted {bad}");
+    }
+}
+
+#[test]
 fn apps_require_a_literal_account_and_desktop_ids() {
     let app = "[[apps]]\nlabel = 'GoLand'\ndesktop_id = 'jetbrains-goland.desktop'\n";
     let enabled = format!("{BASE}app_user = 'desktop'\n{app}");
