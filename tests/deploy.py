@@ -57,11 +57,32 @@ class DeployTest(unittest.TestCase):
             (self.base / path).mkdir(parents=True)
         for path in self.base.rglob("*"):
             path.chmod(0o755)
-        self.mock("getent", '[ -f "$BASE/account" ] || exit 2; echo arise:x:997:983::/home/arise:/usr/sbin/nologin')
-        self.mock("useradd", 'touch "$BASE/account"')
-        self.mock("userdel", 'rm "$BASE/account"')
-        self.mock("groupdel", "exit 99")
+        self.mock("getent", """
+            if [ "$1" = passwd ] && [ -f "$BASE/account" ]; then
+                if [ -f "$BASE/bad-account" ]; then
+                    echo arise:x:997:983::/home/arise:/bin/bash
+                else
+                    echo arise:x:997:983::/home/arise:/usr/sbin/nologin
+                fi
+                exit 0
+            fi
+            if [ "$1" = group ] && [ -f "$BASE/group" ]; then
+                echo arise:x:983:
+                exit 0
+            fi
+            exit 2
+        """)
+        self.mock("useradd", 'touch "$BASE/account" "$BASE/group"')
+        self.mock("groupadd", 'touch "$BASE/group"')
+        self.mock("userdel", '[ ! -f "$BASE/fail-userdel" ] || exit 1; rm -f "$BASE/account"')
+        self.mock("groupdel", '[ ! -f "$BASE/fail-groupdel" ] || exit 1; rm -f "$BASE/group"')
         self.mock("chgrp", "exit 0")
+        self.mock("chown", "exit 0")
+        self.mock("pgrep", """
+            [ "$*" = '-u 997' ] || exit 99
+            [ ! -f "$BASE/arise-process" ] || { echo 123; exit 0; }
+            exit 1
+        """)
         self.mock("id", """
             case "$*" in
                 -u) echo 0;;
@@ -98,13 +119,20 @@ class DeployTest(unittest.TestCase):
                     else
                         rm -f "$BASE/loaded-unit"
                     fi;;
+                'is-enabled --quiet arise.service') [ -f "$BASE/enabled" ];;
                 'enable --now arise.service')
                     echo enable >>"$BASE/enables"
                     touch "$BASE/enabled" "$BASE/active"
                     if [ -f "$BASE/fail-enable" ]; then
                         rm "$BASE/fail-enable"; exit 1
                     fi;;
-                'disable --now arise.service') rm -f "$BASE/enabled" "$BASE/active";;
+                'enable arise.service')
+                    echo enable >>"$BASE/enables"
+                    touch "$BASE/enabled";;
+                'disable --now arise.service')
+                    [ ! -f "$BASE/fail-disable" ] || exit 1
+                    echo disable >>"$BASE/disables"
+                    rm -f "$BASE/enabled" "$BASE/active";;
                 'restart arise.service')
                     echo restart >>"$BASE/restarts"
                     executable=$(sed -n 's/^ExecStart=\\([^ ]*\\).*/\\1/p' "$BASE/loaded-unit")
@@ -127,8 +155,11 @@ class DeployTest(unittest.TestCase):
         """)
         self.mock("visudo", """
             case "$1" in
-                -cf) [ -f "$2" ];;
+                -cf)
+                    [ -f "$2" ] || exit 1
+                    [ ! -f "$BASE/fail-visudo-file" ] || exit 1;;
                 -c)
+                    [ ! -f "$BASE/fail-visudo" ] || exit 1
                     echo '/etc/sudoers: parsed OK'
                     grants="$BASE/etc/sudoers.d/arise-cli"
                     if [ -f "$grants" ] && [ ! -f "$BASE/ignore-include" ]; then
@@ -158,6 +189,9 @@ class DeployTest(unittest.TestCase):
             esac
             if [ -f "$BASE/fail-move" ] && [ "$4" = "$BASE/$(cat "$BASE/fail-move")" ]; then
                 rm "$BASE/fail-move"; exit 1
+            fi
+            if [ -f "$BASE/fail-restore" ] && [ "$4" = "$BASE/$(cat "$BASE/fail-restore")" ]; then
+                exit 1
             fi
             exec /usr/bin/mv "$@"
         """)
@@ -524,6 +558,263 @@ class DeployTest(unittest.TestCase):
         self.deploy("apply", CONFIG, b"5678:new")
         self.assertIn("was stopped and was not started", self.stdout)
         self.assertFalse((self.base / "active").exists())
+
+    def uninstall_artifacts(self):
+        return [
+            self.unit,
+            self.binary,
+            self.legacy_binary,
+            self.config,
+            self.token,
+            self.grants,
+            self.grants.with_name("arise"),
+            self.base / "account",
+            self.base / "group",
+        ]
+
+    def test_uninstall_removes_managed_system_installation_and_preserves_unexpected_files(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        unexpected = self.config.parent / "operator-notes"
+        unexpected.write_text("keep\n")
+        self.deploy("uninstall")
+        self.assertIn("arise.service stopped and disabled", self.stdout)
+        self.assertIn("unexpected files remain", self.stdout)
+        self.assertIn(str(unexpected), self.stdout)
+        self.assertIn("Removed the managed arise system installation", self.stdout)
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.binary.exists())
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.token.exists())
+        self.assertFalse(self.grants.exists())
+        self.assertTrue(unexpected.exists())
+        self.assertTrue(self.config.parent.is_dir())
+        self.assertFalse((self.base / "account").exists())
+        self.assertFalse((self.base / "group").exists())
+        self.assertFalse((self.base / "active").exists())
+        self.assertFalse((self.base / "enabled").exists())
+        self.assertFalse(self.loaded_unit.exists())
+        self.assertEqual((self.base / "disables").read_text(), "disable\n")
+        self.assertFalse(list(self.base.rglob(".arise-deploy.*")))
+
+    def test_uninstall_dry_run_plans_without_modifying_anything(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        before = {path: path.read_bytes() if path.is_file() else path.exists()
+                  for path in self.uninstall_artifacts()}
+        restarts_before = (self.base / "restarts").read_bytes()
+        self.deploy("uninstall-dry-run")
+        for text in (
+            "no changes will be made",
+            "would run: systemctl disable --now arise.service",
+            "would remove: " + str(self.unit),
+            "would run: systemctl daemon-reload",
+            "would remove: " + str(self.binary),
+            "would remove: " + str(self.grants),
+            "would remove: " + str(self.config),
+            "would remove: " + str(self.token),
+            "/etc/arise (when empty)",
+            "would run: visudo -c",
+            "would check no running processes for arise with: pgrep -u 997",
+            "would remove dedicated account and group: arise",
+        ):
+            self.assertIn(text, self.stdout)
+        for path, value in before.items():
+            if isinstance(value, bytes):
+                self.assertEqual(path.read_bytes(), value)
+            else:
+                self.assertEqual(path.exists(), value)
+        self.assertTrue(self.unit.exists() and self.binary.exists())
+        self.assertTrue((self.base / "active").exists())
+        self.assertTrue((self.base / "enabled").exists())
+        self.assertFalse((self.base / "disables").exists())
+        self.assertEqual((self.base / "restarts").read_bytes(), restarts_before)
+        self.assertFalse(list(self.base.rglob(".arise-deploy.*")))
+
+    def test_uninstall_dry_run_lists_unexpected_config_and_legacy_leftovers(self):
+        self.setup_service()
+        unexpected = self.config.parent / ".operator-notes"
+        unexpected.write_text("keep\n")
+        self.legacy_binary.symlink_to("missing")
+        self.deploy("uninstall-dry-run")
+        self.assertIn("would leave in place:", self.stdout)
+        self.assertIn(str(unexpected), self.stdout)
+        self.assertIn(str(self.config.parent) + " (unexpected files remain)", self.stdout)
+        self.assertIn(
+            "would leave in place: " + str(self.legacy_binary) + " (not a trusted regular executable)",
+            self.stdout,
+        )
+        self.assertTrue(unexpected.exists())
+        self.assertTrue(self.legacy_binary.is_symlink())
+        self.assertTrue((self.base / "active").exists())
+        self.assertFalse((self.base / "disables").exists())
+
+    def test_uninstall_refuses_custom_unit_dropins_and_partial_installs(self):
+        self.setup_service()
+        self.unit.write_text(UNIT + "# local edit\n")
+        self.assertIn("custom systemd unit", self.deploy("uninstall", success=False))
+        self.assertIn("custom systemd unit", self.deploy("uninstall-dry-run", success=False))
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertTrue((self.base / "active").exists())
+        self.unit.write_text(UNIT)
+        drop_in = self.base / "drop-in"
+        drop_in.touch()
+        self.assertIn("drop-in", self.deploy("uninstall", success=False))
+        self.assertIn("drop-in", self.deploy("uninstall-dry-run", success=False))
+        drop_in.unlink()
+        self.token.unlink()
+        self.assertIn("partial installation", self.deploy("uninstall", success=False))
+        self.assertIn("partial installation", self.deploy("uninstall-dry-run", success=False))
+        self.assertTrue(self.unit.exists() and self.binary.exists())
+        self.assertTrue((self.base / "account").exists())
+        self.assertTrue((self.base / "active").exists())
+        self.assertFalse((self.base / "disables").exists())
+
+    def test_uninstall_legacy_install_and_migrated_leftover_are_removed(self):
+        self.legacy_service()
+        legacy_grants = self.grants.with_name("arise")
+        legacy_grants.write_bytes(GRANT)
+        legacy_grants.chmod(0o440)
+        self.deploy("uninstall")
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.legacy_binary.exists())
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.token.exists())
+        self.assertFalse(legacy_grants.exists())
+        self.assertFalse((self.base / "account").exists())
+        self.assertFalse((self.base / "group").exists())
+        self.assertFalse(self.config.parent.exists())
+
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        self.legacy_binary.write_bytes(DAEMON)
+        self.legacy_binary.chmod(0o755)
+        legacy_grants.write_bytes(GRANT)
+        legacy_grants.chmod(0o440)
+        self.deploy("uninstall")
+        self.assertFalse(self.binary.exists())
+        self.assertFalse(self.legacy_binary.exists())
+        self.assertFalse(self.grants.exists())
+        self.assertFalse(legacy_grants.exists())
+        self.assertFalse((self.base / "account").exists())
+
+    def test_uninstall_leaves_untrusted_legacy_executable_and_reports_it(self):
+        self.setup_service()
+        self.legacy_binary.symlink_to("missing")
+        self.deploy("uninstall")
+        self.assertTrue(self.legacy_binary.is_symlink())
+        self.assertIn("left", self.stdout)
+        self.assertIn("arised", self.stdout)
+        self.assertFalse(self.binary.exists())
+        self.assertFalse((self.base / "account").exists())
+
+    def test_uninstall_rolls_back_files_and_service_on_reload_or_visudo_failure(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        for marker, expected in (("fail-reload", "reload"), ("fail-visudo", "visudo")):
+            (self.base / marker).touch()
+            error = self.deploy("uninstall", success=False)
+            self.assertIn(expected, error)
+            self.assertEqual(self.unit.read_text(), UNIT)
+            self.assertEqual(self.loaded_unit.read_text(), UNIT)
+            self.assertEqual(self.binary.read_bytes(), DAEMON)
+            self.assertEqual(self.config.read_bytes(), RECOVERY)
+            self.assertEqual(self.token.read_bytes(), TOKEN)
+            self.assertEqual(self.grants.read_bytes(), GRANT)
+            self.assertTrue((self.base / "active").exists())
+            self.assertTrue((self.base / "enabled").exists())
+            self.assertTrue((self.base / "account").exists())
+            self.assertTrue((self.base / "group").exists())
+            if marker == "fail-visudo":
+                (self.base / marker).unlink()
+
+    def test_uninstall_reports_incomplete_rollback_and_retains_staging(self):
+        self.setup_service()
+        (self.base / "fail-restore").write_text("etc/systemd/system/arise.service")
+        (self.base / "fail-reload").touch()
+        error = self.deploy("uninstall", success=False)
+        self.assertIn("rollback incomplete", error)
+        self.assertIn("retained staging directory", error)
+        self.assertTrue((self.base / "account").exists())
+        self.assertTrue(any(self.base.rglob(".arise-deploy.*")))
+
+    def test_uninstall_process_and_account_guards_refuse_account_removal(self):
+        self.setup_service()
+        (self.base / "arise-process").touch()
+        error = self.deploy("uninstall", success=False)
+        self.assertIn("running processes", error)
+        self.assertTrue((self.base / "account").exists())
+        self.assertTrue((self.base / "group").exists())
+        self.assertEqual(self.unit.read_text(), UNIT)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertEqual(self.config.read_bytes(), CONFIG)
+        self.assertEqual(self.token.read_bytes(), TOKEN)
+        self.assertTrue((self.base / "active").exists())
+        self.assertTrue((self.base / "enabled").exists())
+        (self.base / "arise-process").unlink()
+        (self.base / "bad-account").touch()
+        error = self.deploy("uninstall", success=False)
+        self.assertIn("/usr/sbin/nologin", error)
+        self.assertTrue((self.base / "account").exists())
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertTrue((self.base / "active").exists())
+
+    def test_uninstall_rejects_transitional_service_states(self):
+        self.setup_service()
+        (self.base / "transition").write_text("start")
+        error = self.deploy("uninstall", success=False)
+        self.assertIn("unexpected service state (activating/start)", error)
+        self.assertEqual(self.unit.read_text(), UNIT)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertTrue((self.base / "account").exists())
+        self.assertTrue((self.base / "active").exists())
+        self.assertFalse((self.base / "disables").exists())
+        (self.base / "transition").write_text("auto-restart")
+        error = self.deploy("uninstall", success=False)
+        self.assertIn("transitioning", error)
+        self.assertFalse((self.base / "disables").exists())
+        self.assertTrue((self.base / "active").exists())
+
+    def test_uninstall_rolls_back_when_account_removal_fails(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        for marker in ("fail-userdel", "fail-groupdel"):
+            (self.base / marker).touch()
+            error = self.deploy("uninstall", success=False)
+            self.assertIn("could not remove", error)
+            self.assertEqual(self.unit.read_text(), UNIT)
+            self.assertEqual(self.loaded_unit.read_text(), UNIT)
+            self.assertEqual(self.binary.read_bytes(), DAEMON)
+            self.assertEqual(self.config.read_bytes(), RECOVERY)
+            self.assertEqual(self.token.read_bytes(), TOKEN)
+            self.assertEqual(self.grants.read_bytes(), GRANT)
+            self.assertTrue((self.base / "active").exists())
+            self.assertTrue((self.base / "enabled").exists())
+            self.assertTrue((self.base / "account").exists())
+            self.assertTrue((self.base / "group").exists())
+            self.assertFalse(list(self.base.rglob(".arise-deploy.*")))
+            (self.base / marker).unlink()
+
+    def test_uninstall_refuses_unsafe_managed_files_and_disable_failure(self):
+        self.setup_service()
+        self.deploy("recovery", RECOVERY, TOKEN)
+        self.grants.unlink()
+        self.grants.symlink_to("missing")
+        for mode in ("uninstall", "uninstall-dry-run"):
+            error = self.deploy(mode, success=False)
+            self.assertIn("unsafe CLI-managed sudoers file", error)
+        self.assertTrue((self.base / "active").exists())
+        self.assertFalse((self.base / "disables").exists())
+        self.grants.unlink()
+        self.grants.write_bytes(GRANT)
+        self.grants.chmod(0o440)
+        (self.base / "fail-disable").touch()
+        error = self.deploy("uninstall", success=False)
+        self.assertIn("could not stop and disable", error)
+        self.assertEqual(self.unit.read_text(), UNIT)
+        self.assertEqual(self.binary.read_bytes(), DAEMON)
+        self.assertTrue((self.base / "active").exists())
+        self.assertTrue((self.base / "enabled").exists())
 
     def test_installer_finds_cli_on_path_or_at_a_custom_location(self):
         self.mock("arise", 'printf "on PATH: %s\\n" "$*"')

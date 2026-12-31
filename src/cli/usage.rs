@@ -9,15 +9,17 @@ Usage: arise [COMMAND]
 With no arguments, arise runs setup.
 
 Commands:
-  setup    Pair a private Telegram chat and install the boot service
-  enable   Enable the installed service at boot and start it now
-  update   Deploy this executable to an existing installation
-  apply    Deploy settings from ~/.arise
-  backend  Manage saved Telegram backend profiles
-  switch   Switch the active Telegram backend by profile name
-  logs     Export a private snapshot of the arise.service journal
-  daemon   Run the recovery daemon in the foreground
-  help     Show help for arise or a command
+  setup           Pair a private Telegram chat and install the boot service
+  enable          Enable the installed service at boot and start it now
+  update          Deploy this executable to an existing installation
+  self-update     Download, verify and deploy the latest GitHub release
+  self-uninstall  Remove the managed system installation
+  apply           Deploy settings from ~/.arise
+  backend         Manage saved Telegram backend profiles
+  switch          Switch the active Telegram backend by profile name
+  logs            Export a private snapshot of the arise.service journal
+  daemon          Run the recovery daemon in the foreground
+  help            Show help for arise or a command
 
 Options:
   -h, --help  Show help (also available after each command)";
@@ -68,6 +70,33 @@ enablement. By default, restart a running service and leave a stopped one stoppe
 
 Options:
   --restart  Restart the service, starting it even if it is stopped"
+        }
+        "self-update" => {
+            "\
+Usage: arise self-update [--check] [--restart]
+
+Check the fixed GitHub repository seyallius/arise for the latest release,
+verify the SHA-256 digest of arise-linux-x86_64.tar.gz and deploy its
+arise executable to an existing managed installation. Settings, credentials
+and recovery grants are preserved. By default, restart a running service and
+leave a stopped one stopped. Offline or unverified updates make no changes.
+
+Options:
+  --check    Only print the current and latest versions; make no changes
+  --restart  Restart the service, starting it even if it is stopped"
+        }
+        "self-uninstall" => {
+            "\
+Usage: arise self-uninstall [--dry-run] [--purge]
+
+Remove the managed system installation, service and dedicated account.
+Local ~/.arise settings, tokens and logs are preserved unless --purge is
+given. Customized units, drop-ins, unsafe ownership and ambiguous partial
+installations are refused with diagnostics.
+
+Options:
+  --dry-run  Print the exact planned system changes without making them
+  --purge    After uninstalling, remove ~/.arise after typing yes to confirm"
         }
         "apply" => {
             "\

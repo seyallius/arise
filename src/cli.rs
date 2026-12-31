@@ -28,6 +28,8 @@ mod backend;
 mod deployment;
 mod journal;
 mod pairing;
+mod self_update;
+mod uninstall;
 mod usage;
 
 pub use deployment::{check_apply, check_switch};
@@ -83,6 +85,11 @@ impl Mode {
 }
 
 pub async fn run(command: Option<&str>, args: impl Iterator<Item = String>) -> Result<(), String> {
+    match command {
+        Some("self-update") => return self_update::run(args.collect()).await,
+        Some("self-uninstall") => return uninstall::run(args.collect()).await,
+        _ => {}
+    }
     let mode = parse_mode(command, args)?;
     let uid = operator_uid()?;
     match mode {

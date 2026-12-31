@@ -29,7 +29,16 @@ Setup enables and starts `arise.service`. To re-enable an existing managed insta
 
 ## Update
 
-Install the new user-local copy with your chosen installation method, then run `update` from that copy:
+To check for and install the latest GitHub release into an existing managed installation:
+
+```sh
+~/.cargo/bin/arise self-update --check
+~/.cargo/bin/arise self-update
+```
+
+`self-update` uses the fixed repository [seyallius/arise](https://github.com/seyallius/arise), requires the release archive `arise-linux-x86_64.tar.gz` with a matching `sha256:` asset digest, verifies the archive, and deploys the extracted `arise` executable through the same sudo update flow. It preserves settings, recovery permissions, boot enablement and the service's running or stopped state; use `--restart` to start a stopped service. `--check` only prints the current and latest versions and makes no changes. Failed downloads, unverified archives and up-to-date releases make no changes. `--check` and `--restart` cannot be combined. See [self-update details](OPERATIONS.md#self-update).
+
+You can also install the new user-local copy with your chosen installation method, then run `update` from that copy:
 
 ```sh
 cargo binstall --strategies crate-meta-data arise-recovery
@@ -38,6 +47,10 @@ cargo binstall --strategies crate-meta-data arise-recovery
 
 Update preserves settings and recovery permissions. An already stopped service stays stopped unless you use `update --restart`.
 If Cargo reports an existing `arise` executable, see [upgrading from a local build](OPERATIONS.md#upgrading-from-a-local-build).
+
+## Uninstall
+
+Preview the exact system changes with `~/.cargo/bin/arise self-uninstall --dry-run`, then run `~/.cargo/bin/arise self-uninstall` as your regular user. It stops and disables the managed service, removes the shipped unit, managed executable, exact sudoers grants, configuration, token and dedicated account, and refuses customized units, drop-ins, unsafe ownership or ambiguous partial installations. Local `~/.arise` settings and logs are preserved unless you add `--purge`; purge asks for confirmation and removes only your own mode-0700 directory without following symlinks. The user-local CLI executable is outside the root deployment and is left in place; remove it separately with `cargo uninstall arise-recovery` if Cargo tracks it, or delete the cargo-binstall/manually downloaded copy. See [uninstall details](OPERATIONS.md#remove-a-standard-deployment).
 
 ## Change settings
 
